@@ -82,8 +82,7 @@ async def main() -> None:
         logger.critical(f"Unhandled critical exception in main loop: {e}", exc_info=True)
         raise
 
-
-if __name__ == "__main__":
+def run() -> None:
     # Configure global logging formatting
     logging.basicConfig(
         level=logging.DEBUG,
@@ -98,3 +97,8 @@ if __name__ == "__main__":
         asyncio.run(main())
     except KeyboardInterrupt:
         logger.info("Program terminated manually via KeyboardInterrupt.")
+
+
+
+if __name__ == "__main__":
+    run()

@@ -31,7 +31,7 @@ from raspcode.drivers.comm_server import Backend, CommServer, Rejection, Reserva
 from raspcode.control.energy_manager import EnergyManager, allocate_max_min, allocate_proportional
 from raspcode.core.system_state import State
 
-log = logging.getLogger("__name__")
+log = logging.getLogger(__name__)
 
 _ACTIVE_STATES = (AdapterState.REQUESTING, AdapterState.SET_VALUES, AdapterState.CHARGING)
 _RUNNING_STATES = (AdapterState.SET_VALUES, AdapterState.CHARGING)

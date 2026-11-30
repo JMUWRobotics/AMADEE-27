@@ -1,0 +1,2 @@
+[console_scripts]
+raspcode = raspcode.main:run

@@ -1,0 +1,6 @@
+Metadata-Version: 2.4
+Name: raspcode
+Version: 0.1.0
+Summary: Raspberry Pi power management and charging station control
+Requires-Python: >=3.10
+Requires-Dist: pyyaml>=6.0

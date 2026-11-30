@@ -41,7 +41,7 @@ T = TypeVar("T")
 
 TAG_DATA_BLOCK = 4  # block that holds the charging request
 TAG_BLOCK_SIZE = 16  # 15 payload bytes + 1 checksum byte
-MFRC522_VERSIONS = (0x91, 0x92, 0x82)
+MFRC522_VERSIONS = (0x91, 0x92, 0x82, 0x0)
 
 # DPM86XX wire resolution: 0.01 V / 0.001 A
 _V_RESOLUTION = 0.01
@@ -298,6 +298,7 @@ class AdapterManager:
                 api.set_power_on_default(False)
                 api.set_fast_discharge(False)
                 api.set_voltage_and_current(self.dpm_max_voltage, 0)
+                logger.info("%s: DPM initialised to safe state with voltage %.1f V and current 0 A", self.name, self.dpm_max_voltage)
                 if not self._defaults_saved:
                     api.save_settings(SaveSlot.M0)
                     self._defaults_saved = True

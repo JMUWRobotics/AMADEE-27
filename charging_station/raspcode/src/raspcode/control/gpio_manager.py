@@ -62,7 +62,10 @@ class GPIOManager:
         GPIO.setup(self.yellow_continoues, GPIO.OUT)
         GPIO.setup(self.yellow_flashing, GPIO.OUT)
         for addr, pin in self.switches:
-            GPIO.setup(pin, GPIO.IN)
+            try:
+                GPIO.setup(pin, GPIO.IN)
+            except Exception as e:
+                raise RuntimeError(f"Error setting up GPIO pin {pin}: {e}")
         GPIO.setup(self.watchdog_enable_pin, GPIO.OUT)
         GPIO.setup(self.watchdog_ping, GPIO.OUT)
 

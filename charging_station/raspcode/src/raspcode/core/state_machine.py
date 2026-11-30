@@ -15,7 +15,7 @@ from raspcode.control.energy_manager import EnergyManager
 from raspcode.control.gpio_manager import GPIOManager
 from raspcode.core.system_state import State 
 
-logger = logging.getLogger("__name__")
+logger = logging.getLogger(__name__)
 
 class StateMachine:
     def __init__(self, config_file: Path) -> None:
