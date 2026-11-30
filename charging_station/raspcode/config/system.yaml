@@ -43,7 +43,7 @@ mppt_startup_timeout_s: 30.0
 # CHARGING ADAPTERS CONFIGURATION (DPM86XX + MFRC522 RFID)
 # =============================================================================
 adapter:
-  dpm_tty_port: /dev/ttyUSB0
+  dpm_tty_port: /dev/ch340_device
   dpm_baudrate: 9600
   dpm_protocol: simple
   dpm_stale_time: 1.0
@@ -92,7 +92,7 @@ adapter:
 # =============================================================================
 mppt:
   device: smartsolar_150_35
-  tty_port: /dev/ttyUSB1        # eigener serieller Port (DPM RS-485 liegt auf /dev/ttyUSB0)
+  tty_port: /dev/ve_direct        # eigener serieller Port (DPM RS-485 liegt auf /dev/ttyUSB0)
   timeout: 60
   serial_test:
     PID_test:

@@ -7,8 +7,8 @@ Conflicts=mosquitto.service
 
 [Service]
 Type=simple
-# Adjust path below if the repository is cloned to a different directory on the Raspberry Pi
-ExecStart=/usr/sbin/mosquitto -c /home/pi/AMADEE-27/charging_station/raspcode/config/mosquitto_station.conf
+# Config must live in /etc/mosquitto/ so the unprivileged 'mosquitto' user can read it
+ExecStart=/usr/sbin/mosquitto -c /etc/mosquitto/mosquitto_station.conf
 Restart=on-failure
 RestartSec=2
 

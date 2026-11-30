@@ -1,0 +1,5 @@
+# Victron VE.Direct
+SUBSYSTEM=="tty", ATTRS{idVendor}=="0403", ATTRS{idProduct}=="6015", ATTRS{serial}=="VEANDWU8", SYMLINK+="ve_direct", GROUP="dialout", MODE="0660"
+
+# CH340 USB-Serial (Name z. B. "sensor" oder "bms" anpassen)
+SUBSYSTEM=="tty", ATTRS{idVendor}=="1a86", ATTRS{idProduct}=="7523", SYMLINK+="ch340_device", GROUP="dialout", MODE="0660"
