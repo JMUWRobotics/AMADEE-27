@@ -1,0 +1,16 @@
+[Unit]
+Description=Mosquitto MQTT Broker for AMADEE-27 Charging Station
+After=network-online.target
+Wants=network-online.target
+# Automatically stops Debian's default mosquitto.service if enabled, avoiding port 1883 conflicts
+Conflicts=mosquitto.service
+
+[Service]
+Type=simple
+# Adjust path below if the repository is cloned to a different directory on the Raspberry Pi
+ExecStart=/usr/sbin/mosquitto -c /home/pi/AMADEE-27/charging_station/raspcode/config/mosquitto_station.conf
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

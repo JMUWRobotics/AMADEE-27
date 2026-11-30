@@ -1,0 +1,27 @@
+[Unit]
+Description=AMADEE-27 Rover Charging Station Controller (raspcode)
+After=network-online.target mosquitto.service mosquitto-station.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+# Replace 'pi' and '/home/pi/AMADEE-27' with your Raspberry Pi username and repo path.
+# Ensure the user has hardware access:  sudo usermod -aG dialout,gpio,spi pi
+User=pi
+WorkingDirectory=/home/pi/AMADEE-27/charging_station/raspcode
+Environment="PYTHONPATH=/home/pi/AMADEE-27/charging_station/raspcode/src"
+Environment="PYTHONUNBUFFERED=1"
+
+# If using a virtual environment (.venv):
+ExecStart=/home/pi/AMADEE-27/.venv/bin/python -m raspcode.main
+# (Or if packages are installed system-wide: ExecStart=/usr/bin/python3 -m raspcode.main)
+
+# Graceful shutdown: main.py catches SIGTERM, publishes MQTT "offline", and turns all DPM outputs OFF
+KillSignal=SIGTERM
+TimeoutStopSec=15
+
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
