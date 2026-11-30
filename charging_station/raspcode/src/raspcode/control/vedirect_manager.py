@@ -285,6 +285,12 @@ class VedirectManager:
             raise MpptFaultError(
                 f"MPPT fault: state={state.state_of_operation.name}, error={state.error_code.name}"
             )
+        logger.info(
+            "MPPT startup verified: state=%s, V_bus=%.2f V, PPV=%.0f W",
+            state.state_of_operation.name,
+            state.voltage_bus,
+            state.power_panel,
+        )
         return True
 
 

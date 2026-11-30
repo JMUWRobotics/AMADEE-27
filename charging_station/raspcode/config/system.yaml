@@ -52,10 +52,13 @@ adapter:
   dpm_max_voltage: 60.0
   dpm_max_current: 32.0
 
-  # SPI & RFID Konfiguration
+  # Kleiner Pilot-Strom (in Ampere) beim Andocken (RESERVED) und Abdocken (COMPLETE)
+  pilot_current_a: 0.1
+
+  # SPI & RFID Konfiguration (BCM-Nummerierung: Pin 37 am Header = GPIO 26)
   mfrc_spi_bus: 1
   mfrc_baudrate: 100000
-  mfrc_pin_rst: 37
+  mfrc_pin_rst: 26
 
   # Einzelne Adapter-Instanzen
   devices:
@@ -80,13 +83,13 @@ adapter:
 # =============================================================================
 mppt:
   device: smartsolar_150_35
-  tty_port: /dev/ttyUSB0
+  tty_port: /dev/ttyUSB1        # eigener serieller Port (DPM RS-485 liegt auf /dev/ttyUSB0)
   timeout: 60
   serial_test:
     PID_test:
       typeTest: value
       key: PID
-      value: 0xAO58
+      value: "0xA058"
 
 # =============================================================================
 # Wi-Fi CONFIGURATION

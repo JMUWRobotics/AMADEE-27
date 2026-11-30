@@ -1,15 +1,21 @@
-"""One charging adapter = one DPM86XX buck converter + one MFRC522 RFID reader.
+"""One charging adapter = one DPM86XX buck converter on the RS-485 bus.
+
+RFID reading is separated into ``control/rfid_manager.py`` and bridged via
+``drivers/nfc_interface.py`` and ``control/comm_manager.py``.
 
 State machine, advanced by one ``step()`` per control tick::
 
-    OFF --setup--> IDLE --valid tag--> REQUESTING --setpoints sent--> SET_VALUES
-                    ^                    ^   |                            | read-back ok, output ON
-                    | tag removed        |   | pause() (source lost)      v
-                  CUTOFF <-- charge done-+---+------------------------ CHARGING
+    OFF --setup--> IDLE --set_pilot_mode()--> PILOT (V_req, pilot_current_a)
+                    ^                          |  ^
+                    | stop_and_release()       |  | set_pilot_mode() (Phase 3 undock via protocol)
+                    |                          v  |
+                    +--------------------- CHARGING <-- SET_VALUES <-- REQUESTING <-- start_charging()
     any state --error--> ERROR --retry setup--> IDLE
 
 Error policy: low-level I/O methods raise; ``step()`` is the single place that
-catches, and it always answers an unexpected error by switching the output off.
+catches. During an active connection phase, emergency-off / fail-safe drops the
+adapter into ``PILOT`` mode (``V_req``, ``pilot_current_a``); outside a connection
+phase (or if ``PILOT`` mode itself fails), it switches the output completely off.
 """
 
 from __future__ import annotations
@@ -22,8 +28,6 @@ import time
 from dataclasses import dataclass
 from enum import IntEnum
 from typing import Callable, Optional, Sequence, TypeVar
-
-from mfrc522 import MFRC522
 
 from raspcode.drivers.dpm86xx import (
     BaudRate,
@@ -39,21 +43,21 @@ logger = logging.getLogger(__name__)
 
 T = TypeVar("T")
 
-TAG_DATA_BLOCK = 4  # block that holds the charging request
-TAG_BLOCK_SIZE = 16  # 15 payload bytes + 1 checksum byte
-MFRC522_VERSIONS = (0x91, 0x92, 0x82)
+TAG_DATA_BLOCK = 4
+TAG_BLOCK_SIZE = 16
 
 # DPM86XX wire resolution: 0.01 V / 0.001 A
 _V_RESOLUTION = 0.01
 _I_RESOLUTION = 0.001
 
+
 class AdapterState(IntEnum):
     OFF = 0
     IDLE = 1
-    REQUESTING = 2
-    SET_VALUES = 3
-    CHARGING = 4
-    CUTOFF = 5      # charge finished, output off, waiting for the tag to be removed
+    PILOT = 2       # output ON at V_req and pilot_current_a (docking check & arc-free undocking)
+    REQUESTING = 3
+    SET_VALUES = 4
+    CHARGING = 5
     ERROR = 6       # output off, retrying setup periodically
 
 
@@ -62,12 +66,12 @@ class AdapterError(RuntimeError):
 
 
 class TagDataError(ValueError):
-    """The RFID tag could not be read, or its content is invalid / out of range."""
+    """The RFID tag or request data could not be parsed or is out of range."""
 
 
 @dataclass(frozen=True, slots=True)
 class RequestedValues:
-    """Charging request stored on the robot's RFID tag (block 4, 16 bytes).
+    """Charging request parameters (from WiFi payload or 16-byte RFID tag block 4).
 
     Layout: [0] robot id, [1] tag id, [2:4] voltage mV, [4:6] max current mA,
     [6:8] cutoff current mA (all big-endian uint16), [8] battery type,
@@ -77,8 +81,8 @@ class RequestedValues:
     tag_id: int
     voltage_v: float
     current_a: float
-    cutoff_a: float
-    battery_type: int
+    cutoff_a: float = 0.0
+    battery_type: int = 0
 
     @classmethod
     def from_tag_bytes(cls, data: Optional[Sequence[int]]) -> "RequestedValues":
@@ -92,7 +96,7 @@ class RequestedValues:
                 f"checksum mismatch (calculated {calculated}, stored {raw[15]}): {raw.hex()}"
             )
         return cls(
-            robot_id=raw[0],
+            robot_id=str(raw[0]),
             tag_id=raw[1],
             voltage_v=int.from_bytes(raw[2:4], "big") / 1000.0,
             current_a=int.from_bytes(raw[4:6], "big") / 1000.0,
@@ -100,101 +104,78 @@ class RequestedValues:
             battery_type=raw[8],
         )
 
+    from_bytes = from_tag_bytes
+
     @property
     def power_w(self) -> float:
         return self.voltage_v * self.current_a
 
     def validate(self, max_voltage_v: float, max_current_a: float) -> None:
-        """Reject requests the hardware must never be asked for.
-
-        The tag is untrusted input (a 1-byte checksum is no protection against
-        a wrongly written or tampered tag), so every value is range-checked.
-        """
+        """Reject requests the hardware must never be asked for."""
         if not math.isfinite(self.voltage_v) or not 0 < self.voltage_v <= max_voltage_v:
             raise TagDataError(f"voltage {self.voltage_v} V outside (0, {max_voltage_v}] V")
         if not math.isfinite(self.current_a) or not 0 < self.current_a <= max_current_a:
             raise TagDataError(f"current {self.current_a} A outside (0, {max_current_a}] A")
-        if not math.isfinite(self.cutoff_a):
-            raise TagDataError(f"cutoff current must be finite, got {self.cutoff_a!r}")
-        if not 0 <= self.cutoff_a < self.current_a:
-            raise TagDataError(f"cutoff {self.cutoff_a} A must be >= 0 and below the charge current")
 
     def __str__(self) -> str:
         return (
-            "=================== ROBO-TAG =====================\n"
+            "=================== Requested Values =====================\n"
             f"Robot ID:          #{self.robot_id}\n"
             f"Tag ID (Position): #{self.tag_id}\n"
             f"Voltage:           {self.voltage_v:.3f} V\n"
             f"Max. current:      {self.current_a:.3f} A\n"
+            f"Max. power:        {self.power_w:.1f} W\n"
             f"Cutoff current:    {self.cutoff_a:.3f} A\n"
             f"Battery type:      {self.battery_type}\n"
-            "=================================================="
+            "=========================================================="
         )
 
 
 class AdapterManager:
     def __init__(
-            self,
-            *,
-            dpm_tty_port: str,
-            dpm_baud_rate: BaudRate,
-            dpm_address: int,
-            dpm_stale_time: float,
-            dpm_max_voltage: float,
-            dpm_max_current: float,
-            mfrc_spi_bus: int,
-            mfrc_chip_select: int,
-            mfrc_baud_rate: int,
-            mfrc_pin_rst: int,
-            mfrc_pin_mode: int,
-            dpm_lock: asyncio.Lock,
-            mfrc_lock: asyncio.Lock,
-            tolerance: float = 0.01,
-            limit_margin: float = 0.05,
-            cutoff_hold_s: float = 5.0,
-            max_setpoint_attempts: int = 3,
-            tag_absent_polls: int = 3,
-            error_retry_s: float = 10.0,
+        self,
+        *,
+        dpm_tty_port: str,
+        dpm_baud_rate: BaudRate,
+        dpm_address: int,
+        dpm_stale_time: float,
+        dpm_max_voltage: float,
+        dpm_max_current: float,
+        dpm_lock: asyncio.Lock,
+        pilot_current_a: float = 0.1,
+        tolerance: float = 0.01,
+        limit_margin: float = 0.05,
+        max_setpoint_attempts: int = 3,
+        error_retry_s: float = 10.0,
     ) -> None:
-        """
-        :param dpm_lock:  shared by every adapter on the same RS-485 bus
-        :param mfrc_lock: shared by every adapter on the same SPI bus
-        :param mfrc_pin_mode: GPIO numbering (``GPIO.BCM``) - must match the rest of the program
-        :param tolerance: relative tolerance when comparing set-points with the request
-        :param limit_margin: relative overshoot of the programmed limits tolerated before aborting
-        :param cutoff_hold_s: current must stay below the cutoff this long before charging ends
-        """
-        if (not math.isfinite(dpm_max_voltage) or not math.isfinite(dpm_max_current)
-                or dpm_max_voltage <= 0 or dpm_max_current <= 0):
+        if (
+            not math.isfinite(dpm_max_voltage)
+            or not math.isfinite(dpm_max_current)
+            or dpm_max_voltage <= 0
+            or dpm_max_current <= 0
+        ):
             raise ValueError("DPM maximum voltage and current must be finite and positive")
+        if not math.isfinite(pilot_current_a) or not 0 < pilot_current_a <= dpm_max_current:
+            raise ValueError(f"pilot_current_a must be in (0, {dpm_max_current}], got {pilot_current_a!r}")
         if not math.isfinite(dpm_stale_time) or dpm_stale_time <= 0:
             raise ValueError("dpm_stale_time must be finite and positive")
         if not math.isfinite(tolerance) or not 0 <= tolerance < 1:
             raise ValueError("tolerance must be finite and in [0, 1)")
         if not math.isfinite(limit_margin) or limit_margin < 0:
             raise ValueError("limit_margin must be finite and non-negative")
-        if (not math.isfinite(cutoff_hold_s) or cutoff_hold_s < 0
-                or max_setpoint_attempts < 1 or tag_absent_polls < 1
-                or not math.isfinite(error_retry_s) or error_retry_s < 0):
+        if max_setpoint_attempts < 1 or not math.isfinite(error_retry_s) or error_retry_s < 0:
             raise ValueError("invalid state-machine timing / retry parameter")
 
         self.dpm_max_voltage = dpm_max_voltage
         self.dpm_max_current = dpm_max_current
+        self.pilot_current_a = float(pilot_current_a)
         self.stale_time = dpm_stale_time
         self.tolerance = tolerance
         self.limit_margin = limit_margin
-        self.cutoff_hold_s = cutoff_hold_s
         self.max_setpoint_attempts = max_setpoint_attempts
-        self.tag_absent_polls = tag_absent_polls
         self.error_retry_s = error_retry_s
 
         self._dpm_lock = dpm_lock
-        self._mfrc_lock = mfrc_lock
-        self._mfrc_args = dict(
-            bus=mfrc_spi_bus, device=mfrc_chip_select, spd=mfrc_baud_rate,
-            pin_mode=mfrc_pin_mode, pin_rst=mfrc_pin_rst,
-        )
-        self._mfrc: Optional[MFRC522] = None
         self._defaults_saved = False
 
         dpm_cfg = DPM86XXConfig(
@@ -208,30 +189,18 @@ class AdapterManager:
 
         self.state = AdapterState.OFF
         self.requested_values: Optional[RequestedValues] = None
-        # Where the current request came from: "comm" (WiFi session, set by start_request()) or
-        # "rfid" (tag - the emergency path, e.g. a robot with a completely empty battery).
         self.request_source: Optional[str] = None
-        # False while a WiFi session owns this adapter (or the NFC fallback is switched off):
-        # an IDLE adapter then does not read the tag, so a tag can never hijack a reserved adapter.
-        self.rfid_enabled = True
-        # After a WiFi session the robot is usually still docked WITH its tag: do not start a second
-        # (tag) charge until the tag has been gone once.
-        self._rearm_rfid = False
-        # One operation at a time per adapter: step(), reset_set_values(), pause(), force_off() and
-        # release_request() must not interleave at their awaits (a WiFi session ending while a step is
-        # talking to the DPM could otherwise re-enable the output or push the adapter into ERROR).
         self._busy = asyncio.Lock()
 
         # state-machine bookkeeping
         self._attempts = 0
-        self._absent_polls = 0
-        self._below_cutoff_since: Optional[float] = None
+        self._pilot_since: float = 0.0
+        self._paused_from_charging: bool = False
         self._error_since = 0.0
         self._output_off_confirmed = False
-        self._last_rfid_problem: Optional[str] = None
 
-        self._set_voltage: float = 0
-        self._set_current: float = 0
+        self._set_voltage: float = 0.0
+        self._set_current: float = 0.0
         self._allocated_power_w: Optional[float] = None
 
     # ------------------------------------------------------------------ properties
@@ -241,38 +210,66 @@ class AdapterManager:
         return self.dpm_device.state.voltage_measured
 
     @property
+    def output_current_a(self) -> Optional[float]:
+        return self.dpm_device.state.current_measured
+
+    @property
     def dpm_address(self) -> int:
         return self.dpm_device.address
-
 
     @property
     def name(self) -> str:
         return f"adapter-{self.dpm_address}"
-
 
     @property
     def requested_power_w(self) -> float:
         return self.requested_values.power_w if self.requested_values else 0.0
 
     @property
+    def pilot_power_w(self) -> float:
+        """Power reserved while this adapter is in PILOT mode (V_req * pilot_current_a)."""
+        if self.state is AdapterState.PILOT:
+            return self._set_voltage * self._set_current
+        return 0.0
+
+    @property
     def set_voltage_v(self) -> float:
-        return self._set_vo
+        return self._set_voltage
+
+    @property
+    def set_current_a(self) -> float:
+        return self._set_current
+
+    @property
+    def paused_from_charging(self) -> bool:
+        """True if full charging was temporarily paused into PILOT mode (e.g. LOW_BATTERY or 0 W budget)."""
+        return self._paused_from_charging and self.state is AdapterState.PILOT
+
+    @property
+    def in_connection_phase(self) -> bool:
+        """True while a rover session is active on this adapter (docking, charging, or undocking)."""
+        return (
+            self.requested_values is not None
+            and self.state in (
+                AdapterState.PILOT,
+                AdapterState.REQUESTING,
+                AdapterState.SET_VALUES,
+                AdapterState.CHARGING,
+            )
+        )
+
     @property
     def committed_power_w(self) -> float:
-        """Power this adapter is currently allowed to draw (0 unless it is starting or charging)."""
+        if self.state is AdapterState.PILOT:
+            return self.pilot_power_w
         if self.state in (AdapterState.SET_VALUES, AdapterState.CHARGING):
             return self.requested_power_w
         return 0.0
 
-
     # ------------------------------------------------------------------ blocking I/O helper
 
     async def _run_blocking(self, func: Callable[[], T], lock: asyncio.Lock) -> T:
-        """Run blocking bus I/O in a worker thread while holding the bus lock.
-
-        The lock is held until the thread has really finished - even if the
-        caller is cancelled - so two threads can never talk on one bus at once.
-        """
+        """Run blocking RS-485 bus I/O in a worker thread while holding the bus lock."""
         async with lock:
             task = asyncio.ensure_future(asyncio.to_thread(func))
             try:
@@ -280,21 +277,17 @@ class AdapterManager:
             except asyncio.CancelledError:
                 await asyncio.wait({task})
                 if not task.cancelled():
-                    task.exception()  # mark as retrieved
+                    task.exception()
                 raise
 
     # ------------------------------------------------------------------ setup / shutdown
 
     async def setup_device(self, new_address: Optional[int] = None) -> bool:
-        """Put the DPM into a safe default state and check the RFID reader.
-
-        Safe state: output OFF, power-on default OFF, fast discharge OFF, 60 V / 0 A.
-        Returns True on success (-> IDLE); on failure the adapter enters ERROR.
-        """
+        """Put the DPM into a safe default state (output OFF, 0 A)."""
 
         def _dpm_setup() -> None:
             with self.dpm_device.api as api:
-                api.set_output(True)
+                api.set_output(False)
                 api.set_power_on_default(False)
                 api.set_fast_discharge(False)
                 api.set_voltage_and_current(self.dpm_max_voltage, 0)
@@ -302,22 +295,11 @@ class AdapterManager:
                     api.save_settings(SaveSlot.M0)
                     self._defaults_saved = True
                 if new_address is not None:
-                    # Must come last: after this the device only answers to the new address.
                     api.set_slave_address(new_address)
                     self.dpm_device.config.address = new_address
 
-        def _mfrc_setup() -> None:
-            if self._mfrc is None:
-                self._mfrc = MFRC522(**self._mfrc_args)
-            version = self._mfrc.Read_MFRC522(self._mfrc.VersionReg)
-            if version not in MFRC522_VERSIONS:
-                raise AdapterError(
-                    f"RFID reader (CS {self._mfrc_args['device']}) not responding, version register = {version!r}"
-                )
-
         try:
             await self._run_blocking(_dpm_setup, self._dpm_lock)
-            await self._run_blocking(_mfrc_setup, self._mfrc_lock)
         except Exception:
             logger.exception("%s: setup failed", self.name)
             self._enter_error()
@@ -325,22 +307,21 @@ class AdapterManager:
 
         self.requested_values = None
         self._allocated_power_w = None
+        self._paused_from_charging = False
+        self._set_voltage = 0.0
+        self._set_current = 0.0
         self._set_state(AdapterState.IDLE)
         logger.info("%s: initialised to safe default state", self.name)
         return True
 
     async def shutdown(self) -> None:
-        """Switch the output off and release the SPI device (program exit)."""
+        """Switch the output off on program exit."""
         try:
             await self.set_output_state(False)
         except Exception:
             logger.critical("%s: could not disable output during shutdown!", self.name, exc_info=True)
         self.requested_values = None
         self._set_state(AdapterState.OFF)
-        mfrc, self._mfrc = self._mfrc, None
-        if mfrc is not None:
-            with contextlib.suppress(Exception):
-                mfrc.spi.close()
 
     # ------------------------------------------------------------------ DPM access
 
@@ -349,13 +330,15 @@ class AdapterManager:
 
         def _apply() -> None:
             with self.dpm_device.api as api:
-                api.set_voltage_and_current(self.dpm_max_voltage, 0)  # ensure safe state before switching on
+                if not enabled:
+                    api.set_voltage_and_current(self.dpm_max_voltage, 0)
+                api.set_output(enabled)
 
         await self._run_blocking(_apply, self._dpm_lock)
         logger.info("%s: output %s", self.name, "ON" if enabled else "OFF")
 
     async def _apply_setpoints(self, voltage_v: float, current_a: float) -> None:
-        """Program voltage and current limit after checking them against the hardware limits."""
+        """Program voltage and current limit after checking hardware limits."""
         if not 0 < voltage_v <= self.dpm_max_voltage:
             raise AdapterError(f"voltage {voltage_v:.2f} V exceeds limit {self.dpm_max_voltage} V")
         if not 0 < current_a <= self.dpm_max_current:
@@ -366,66 +349,24 @@ class AdapterManager:
                 api.set_voltage_and_current(voltage_v, current_a)
 
         await self._run_blocking(_apply, self._dpm_lock)
-        logger.info("%s: set-points %.2f V / %.3f A (%.1f W)",
-                    self.name, voltage_v, current_a, voltage_v * current_a)
+        logger.info(
+            "%s: set-points %.2f V / %.3f A (%.1f W)",
+            self.name,
+            voltage_v,
+            current_a,
+            voltage_v * current_a,
+        )
 
     async def read_dpm_state(self) -> bool:
-        """Refresh ``dpm_device.state``. Returns False (and keeps the old, ageing state) on failure."""
+        """Refresh ``dpm_device.state``. Returns False on failure."""
         try:
             await self._run_blocking(self.dpm_device.update_state, self._dpm_lock)
             return True
-        except (DPM86XXError, OSError) as exc:  # pyserial's SerialException is an OSError
+        except (DPM86XXError, OSError) as exc:
             logger.warning("%s: DPM read failed: %s", self.name, exc)
             return False
 
-    # ------------------------------------------------------------------ RFID access
-
-    def _read_tag_sync(self) -> Optional[RequestedValues]:
-        mfrc = self._mfrc
-        if mfrc is None:
-            raise AdapterError("RFID reader not initialised")
-
-        status, _tag_type = mfrc.MFRC522_Request(mfrc.PICC_REQIDL)
-        if status != mfrc.MI_OK:
-            return None  # no tag in the field - the normal idle case, not an error
-
-        status, uid = mfrc.MFRC522_Anticoll()
-        if status != mfrc.MI_OK:
-            raise TagDataError("anti-collision failed")
-
-        mfrc.MFRC522_SelectTag(uid)
-        try:
-            data = mfrc.MFRC522_Read(TAG_DATA_BLOCK)
-        finally:
-            mfrc.MFRC522_StopCrypto1()
-
-        values = RequestedValues.from_tag_bytes(data)
-        values.validate(self.dpm_max_voltage, self.dpm_max_current)
-        return values
-
-    async def read_rfid(self) -> Optional[RequestedValues]:
-        """Return the request on the tag, or None if there is no (valid) tag. Never raises."""
-        try:
-            values = await self._run_blocking(self._read_tag_sync, self._mfrc_lock)
-        except Exception as exc:
-            message = str(exc)
-            if message != self._last_rfid_problem:  # don't repeat the same warning every tick
-                logger.warning("%s: RFID read problem: %s", self.name, message)
-                self._last_rfid_problem = message
-            return None
-        self._last_rfid_problem = None
-        return values
-
-    async def _tag_removed(self) -> bool:
-        """Poll the reader; True once no tag was seen for ``tag_absent_polls`` polls in a row."""
-        values = await self.read_rfid()
-        if values is None and self._last_rfid_problem is None:
-            self._absent_polls += 1
-        else:
-            self._absent_polls = 0
-        return self._absent_polls >= self.tag_absent_polls
-
-    # ------------------------------------------------------------------ checks on the cached DPM state
+    # ------------------------------------------------------------------ checks on cached DPM state
 
     def _require_request(self) -> RequestedValues:
         if self.requested_values is None:
@@ -438,44 +379,148 @@ class AdapterManager:
         )
 
     def setpoints_match_request(self) -> bool:
-        """True if the DPM reports exactly the requested voltage / current limit."""
+        """True if the DPM reports the requested voltage / current limit."""
         state = self.dpm_device.state
-        return (self._close(state.voltage_set, self._set_voltage, _V_RESOLUTION)
-                and self._close(state.current_set, self._set_current, _I_RESOLUTION))
+        return (
+            self._close(state.voltage_set, self._set_voltage, _V_RESOLUTION)
+            and self._close(state.current_set, self._set_current, _I_RESOLUTION)
+        )
 
     def output_within_limits(self) -> bool:
-        """True if the measured output does not exceed the programmed limits.
-
-        Only the upper bounds are checked: during the constant-current phase the
-        measured voltage is *legitimately* below the set voltage (the old
-        ``test_dpm_real_values`` treated that as an error).
-        """
+        """True if the measured output does not exceed the programmed limits."""
         s = self.dpm_device.state
         if None in (s.voltage_set, s.current_set, s.voltage_measured, s.current_measured):
             return False
         if s.voltage_measured < 0 or s.current_measured < -_I_RESOLUTION:
             return False
-        return (s.voltage_measured <= s.voltage_set * (1 + self.limit_margin) + _V_RESOLUTION
-                and s.current_measured <= s.current_set * (1 + self.limit_margin) + _I_RESOLUTION)
+        return (
+            s.voltage_measured <= s.voltage_set * (1 + self.limit_margin) + _V_RESOLUTION
+            and s.current_measured <= s.current_set * (1 + self.limit_margin) + _I_RESOLUTION
+        )
 
-    def charge_complete(self) -> bool:
-        """CC/CV charge is done when the DPM is in CV mode and the current stays below the cutoff.
+    # ------------------------------------------------------------------ Protocol Control API (for CommManager)
 
-        The hold time avoids ending the charge on a momentary dip - e.g. at start-up,
-        when the current is still 0 A while the output ramps.
+    async def _enter_pilot_locked(
+        self,
+        values: RequestedValues,
+        pilot_a: Optional[float] = None,
+        reason: Optional[str] = None,
+    ) -> None:
+        """Program target voltage and pilot_current_a and switch output ON (caller holds ``self._busy``)."""
+        pilot_current = self.pilot_current_a if pilot_a is None else float(pilot_a)
+        pilot_current = min(pilot_current, values.current_a, self.dpm_max_current)
+
+        await self._apply_setpoints(values.voltage_v, pilot_current)
+        await self.set_output_state(True)
+
+        self._set_voltage = values.voltage_v
+        self._set_current = pilot_current
+        self._allocated_power_w = None
+        self._pilot_since = time.monotonic()
+        if reason:
+            logger.warning(
+                "%s: switched to PILOT mode (%.2f V / %.3f A) - %s",
+                self.name,
+                values.voltage_v,
+                pilot_current,
+                reason,
+            )
+        self._set_state(AdapterState.PILOT)
+
+    async def set_pilot_mode(
+        self,
+        values: RequestedValues,
+        pilot_a: Optional[float] = None,
+        source: str = "comm",
+    ) -> None:
+        """Set target voltage and small pilot current (defined in system.yaml) and turn output ON.
+
+        Used in:
+          * Phase 1 (RESERVED): probe voltage/current ready to detect docking without contact arcing.
+          * Phase 3 (COMPLETE): throttle current down before the rover undocks.
         """
-        req = self._require_request()
-        s = self.dpm_device.state
-        if (s.regulation_mode is not RegulationMode.CV
-                or s.current_measured is None
-                or s.current_measured >= req.cutoff_a):
-            self._below_cutoff_since = None
-            return False
+        async with self._busy:
+            if self.state in (AdapterState.OFF, AdapterState.ERROR):
+                raise AdapterError(f"cannot enter PILOT mode from state {self.state.name}")
+            values.validate(self.dpm_max_voltage, self.dpm_max_current)
 
-        now = time.monotonic()
-        if self._below_cutoff_since is None:
-            self._below_cutoff_since = now
-        return now - self._below_cutoff_since >= self.cutoff_hold_s
+            self.requested_values = values
+            self.request_source = source
+            self._paused_from_charging = False
+
+            try:
+                await self._enter_pilot_locked(values, pilot_a=pilot_a)
+            except Exception:
+                await self._hard_fail_safe()
+                raise
+
+    async def check_rover_connected(self, current_threshold_a: Optional[float] = None) -> bool:
+        """Verify physical electrical contact with the rover while in PILOT mode.
+
+        When a battery (< V_set) touches the contacts at pilot_current_a, pilot current flows
+        (either regulation_mode enters CC or measured current exceeds threshold).
+        """
+        async with self._busy:
+            if not await self.read_dpm_state():
+                return False
+            s = self.dpm_device.state
+            if s.current_measured is None or s.voltage_measured is None:
+                return False
+            threshold = (
+                min(0.02, 0.2 * self.pilot_current_a)
+                if current_threshold_a is None
+                else float(current_threshold_a)
+            )
+            return (
+                s.regulation_mode is RegulationMode.CC
+                or s.current_measured >= threshold
+            )
+
+    async def start_charging(self, source: str = "comm") -> None:
+        """Transition from PILOT (or IDLE) into power-allocated CHARGING (Phase 2)."""
+        async with self._busy:
+            if self.requested_values is None:
+                raise AdapterError("cannot start charging without requested_values")
+            if self.state not in (AdapterState.PILOT, AdapterState.IDLE, AdapterState.REQUESTING):
+                raise AdapterError(f"cannot start charging in state {self.state.name}")
+            self.request_source = source
+            self._allocated_power_w = None
+            self._paused_from_charging = False
+            self._attempts = 0
+            logger.info("%s: ramping up to full charge (%s)\n%s", self.name, source, self.requested_values)
+            self._set_state(AdapterState.REQUESTING)
+
+    async def start_request(self, values: RequestedValues, source: str = "comm") -> None:
+        """Start a full charge request directly from IDLE."""
+        async with self._busy:
+            if self.state is not AdapterState.IDLE:
+                raise AdapterError(f"cannot start a request in state {self.state.name}")
+            values.validate(self.dpm_max_voltage, self.dpm_max_current)
+            self.requested_values = values
+            self.request_source = source
+            self._allocated_power_w = None
+            self._paused_from_charging = False
+            self._set_state(AdapterState.REQUESTING)
+
+    async def stop_and_release(self) -> None:
+        """Switch DPM output OFF (0 A) and return adapter to IDLE (Phase 4 / Session End)."""
+        async with self._busy:
+            self._paused_from_charging = False
+            if self.state not in (AdapterState.OFF, AdapterState.ERROR):
+                try:
+                    await self.set_output_state(False)
+                except Exception:
+                    await self._hard_fail_safe()
+                    raise
+                self.requested_values = None
+                self._allocated_power_w = None
+                self.request_source = None
+                self._set_voltage = 0.0
+                self._set_current = 0.0
+                self._set_state(AdapterState.IDLE)
+
+    # Backwards-compatible alias
+    release_request = stop_and_release
 
     # ------------------------------------------------------------------ state machine
 
@@ -483,17 +528,19 @@ class AdapterManager:
         if new_state is not self.state:
             logger.info("%s: %s -> %s", self.name, self.state.name, new_state.name)
             self.state = new_state
-        self._absent_polls = 0
 
     def _enter_error(self, output_off: bool = False) -> None:
         self._error_since = time.monotonic()
         self._output_off_confirmed = output_off
         self._set_state(AdapterState.ERROR)
 
-    async def _fail_safe(self) -> None:
-        """Switch the output off and enter ERROR. Called for every unexpected error."""
+    async def _hard_fail_safe(self) -> None:
+        """Unconditionally switch output OFF and enter ERROR (used outside connection phase or if PILOT fails)."""
         self.requested_values = None
         self._allocated_power_w = None
+        self._paused_from_charging = False
+        self._set_voltage = 0.0
+        self._set_current = 0.0
         confirmed = False
         try:
             await self.set_output_state(False)
@@ -502,37 +549,83 @@ class AdapterManager:
             logger.critical("%s: FAILED to disable output - retrying every tick", self.name, exc_info=True)
         self._enter_error(output_off=confirmed)
 
+    async def _fail_safe(self) -> None:
+        """Emergency fallback on unexpected error.
+
+        During a connection phase (unless PILOT mode itself faulted), drops into PILOT mode
+        so the connected rover stays on safe pilot current. Otherwise switches output OFF.
+        """
+        if self.in_connection_phase and self.state is not AdapterState.PILOT and self.requested_values is not None:
+            try:
+                self._paused_from_charging = False
+                await self._enter_pilot_locked(self.requested_values, reason="emergency fail-safe")
+                return
+            except Exception:
+                logger.critical(
+                    "%s: failed to enter PILOT mode during fail-safe - switching output OFF",
+                    self.name,
+                    exc_info=True,
+                )
+        await self._hard_fail_safe()
+
+    async def emergency_off(self, reason: str = "emergency_off") -> None:
+        """Emergency off: enters PILOT mode if in a connection phase, otherwise switches output OFF."""
+        async with self._busy:
+            self._paused_from_charging = False
+            if self.in_connection_phase and self.requested_values is not None:
+                try:
+                    await self._enter_pilot_locked(self.requested_values, reason=f"emergency off: {reason}")
+                    return
+                except Exception:
+                    logger.critical(
+                        "%s: emergency_off PILOT fallback failed (%s) - switching output OFF",
+                        self.name,
+                        reason,
+                        exc_info=True,
+                    )
+                    await self._hard_fail_safe()
+                    raise
+            await self.set_output_state(False)
+
     async def pause(self, reason: str) -> None:
-        """Switch the output off but keep the request; charging resumes via REQUESTING when allowed again."""
+        """Switch active charging ports into PILOT mode (e.g. LOW_BATTERY or 0 W budget)."""
         async with self._busy:
             await self._pause_locked(reason)
+
+    async def resume_after_pause(self) -> None:
+        """Resume full charging (-> REQUESTING) if this adapter was paused into PILOT mode."""
+        async with self._busy:
+            if self.state is AdapterState.PILOT and self._paused_from_charging and self.requested_values is not None:
+                self._paused_from_charging = False
+                self._allocated_power_w = None
+                self._attempts = 0
+                logger.info("%s: resuming charge from PILOT mode", self.name)
+                self._set_state(AdapterState.REQUESTING)
 
     async def force_off(self, reason: str) -> None:
-        """Pause, then switch the output off unconditionally (whatever state the adapter is in).
-
-        Used when a WiFi session ends. Raises if the output could not be switched off.
-        """
-        async with self._busy:
-            await self._pause_locked(reason)
-            await self.set_output_state(False)
+        """Emergency off alias: switches to PILOT mode during a connection phase, or output OFF otherwise."""
+        await self.emergency_off(reason)
 
     async def _pause_locked(self, reason: str) -> None:
-        if self.state not in (AdapterState.SET_VALUES, AdapterState.CHARGING):
+        if self.state not in (AdapterState.REQUESTING, AdapterState.SET_VALUES, AdapterState.CHARGING):
             return
-        logger.warning("%s: pausing charge: %s", self.name, reason)
+        req = self.requested_values
+        if req is None:
+            try:
+                await self.set_output_state(False)
+            except Exception:
+                await self._hard_fail_safe()
+                return
+            self._set_state(AdapterState.IDLE)
+            return
         try:
-            await self.set_output_state(False)
+            self._paused_from_charging = True
+            await self._enter_pilot_locked(req, reason=f"paused ({reason})")
         except Exception:
-            await self._fail_safe()
-            return
-        self._set_state(AdapterState.REQUESTING)
+            await self._hard_fail_safe()
 
     async def step(self, *, allow_start: bool = True) -> None:
-        """Advance the state machine by one tick.
-
-        :param allow_start: set by the EnergyManager; False while no power source is
-                            selected or the power budget is exhausted.
-        """
+        """Advance the state machine by one tick."""
         async with self._busy:
             await self._step_locked(allow_start)
 
@@ -542,15 +635,15 @@ class AdapterManager:
                 case AdapterState.OFF:
                     pass
                 case AdapterState.IDLE:
-                    await self._step_idle()
+                    pass
+                case AdapterState.PILOT:
+                    await self._step_pilot()
                 case AdapterState.REQUESTING:
                     await self._step_requesting(allow_start)
                 case AdapterState.SET_VALUES:
                     await self._step_set_values()
                 case AdapterState.CHARGING:
                     await self._step_charging()
-                case AdapterState.CUTOFF:
-                    await self._step_cutoff()
                 case AdapterState.ERROR:
                     await self._step_error()
         except asyncio.CancelledError:
@@ -561,78 +654,39 @@ class AdapterManager:
             logger.exception("%s: error in state %s - failing safe", self.name, self.state.name)
             await self._fail_safe()
 
-
-    async def start_request(self, values: RequestedValues, source: str = "comm") -> None:
-        """Start a charge request that did not come from a tag (WiFi session). Only possible in IDLE.
-
-        The request is validated against the hardware limits exactly like a tag. The adapter then
-        continues as usual: REQUESTING -> (power allocation) -> SET_VALUES -> CHARGING.
-        """
-        if self.state is not AdapterState.IDLE:
-            raise AdapterError(f"cannot start a request in state {self.state.name}")
-        values.validate(self.dpm_max_voltage, self.dpm_max_current)
-        self.requested_values = values
-        self.request_source = source
-        self._allocated_power_w = None
-        logger.info("%s: charging request from %s\n%s", self.name, source, values)
-        self._set_state(AdapterState.REQUESTING)
-
-    async def release_request(self) -> None:
-        """End a request started with start_request(): output off, back to IDLE.
-
-        ERROR / OFF are left to their own handling. Raises if the output could not be switched off.
-        """
-        if self.request_source != "comm":
+    async def _step_pilot(self) -> None:
+        """Supervise output safety in PILOT mode without triggering CV cutoff."""
+        read_ok = await self.read_dpm_state()
+        s = self.dpm_device.state
+        if not read_ok:
+            if s.is_stale(self.stale_time):
+                raise AdapterError(f"no fresh DPM data for more than {self.stale_time} s")
             return
-        async with self._busy:
-            self._rearm_rfid = True
-            if self.state in (AdapterState.SET_VALUES, AdapterState.CHARGING):
-                try:
-                    await self.set_output_state(False)
-                except Exception:
-                    await self._fail_safe()
-                    raise
-            if self.state in (AdapterState.REQUESTING, AdapterState.SET_VALUES,
-                              AdapterState.CHARGING, AdapterState.CUTOFF):
-                self.requested_values = None
-                self._allocated_power_w = None
-                self.request_source = None
-                self._set_state(AdapterState.IDLE)
-
-    async def _step_idle(self) -> None:
-        if not self.rfid_enabled:
+        if None in (s.voltage_set, s.current_set, s.voltage_measured, s.current_measured):
             return
-        if self._rearm_rfid:
-            if await self._tag_removed():
-                self._rearm_rfid = False
+        # Allow 1.5s for output current to slew down when throttling from full charge to pilot_current_a
+        settling = (time.monotonic() - self._pilot_since) < 1.5
+        if settling:
+            if (
+                s.voltage_measured > s.voltage_set * (1 + self.limit_margin) + _V_RESOLUTION
+                or s.current_measured > self.dpm_max_current * (1 + self.limit_margin)
+            ):
+                raise AdapterError(
+                    f"measured pilot output ({s.voltage_measured} V / {s.current_measured} A) exceeds hardware limits"
+                )
             return
-        values = await self.read_rfid()
-        if values is None or not self.rfid_enabled:   # a WiFi session may have claimed the adapter meanwhile
-            return
-        self.requested_values = values
-        self.request_source = "rfid"
-        self._allocated_power_w = None
-        logger.info("%s: charging request received\n%s", self.name, values)
-        self._set_state(AdapterState.REQUESTING)
+        if not self.output_within_limits():
+            raise AdapterError(
+                f"measured pilot output ({s.voltage_measured} V / {s.current_measured} A) exceeds limits"
+            )
 
     async def _step_requesting(self, allow_start: bool) -> None:
         req = self._require_request()
         if not allow_start or self._allocated_power_w == 0.0:
-            # Waiting for power: give up if the robot has left in the meantime.
-            # (A WiFi request ends with its session, not with a tag.)
-            if self.request_source == "comm":
-                return
-            if await self._tag_removed():
-                self.requested_values = None
-                self._allocated_power_w = None
-                self._set_state(AdapterState.IDLE)
             return
 
         target_voltage = req.voltage_v
-        target_current = min(
-            req.current_a,
-            self.dpm_max_current,
-        )
+        target_current = min(req.current_a, self.dpm_max_current)
         if target_current < (_I_RESOLUTION / 2):
             self._allocated_power_w = 0.0
             return
@@ -651,7 +705,6 @@ class AdapterManager:
 
         if self.setpoints_match_request():
             await self.set_output_state(True)
-            self._below_cutoff_since = None
             self._set_state(AdapterState.CHARGING)
             return
 
@@ -665,11 +718,13 @@ class AdapterManager:
             await self._reset_set_values_locked(set_power)
 
     async def _reset_set_values_locked(self, set_power: float) -> None:
+        # Never overwrite PILOT current with full-charge allocation!
+        if self.state is AdapterState.PILOT:
+            return
         req = self._require_request()
         if not math.isfinite(set_power) or set_power < 0:
             raise AdapterError(f"invalid power allocation: {set_power!r} W")
 
-        # An allocation cannot authorize more than the power requested by the tag.
         allocated_power = min(float(set_power), req.power_w)
         target_voltage = req.voltage_v
         target_current = allocated_power / target_voltage
@@ -678,16 +733,12 @@ class AdapterManager:
         target_current = math.floor(target_current / _I_RESOLUTION + 1e-12) * _I_RESOLUTION
         self._allocated_power_w = allocated_power
 
-        # The DPM API rounds current to 1 mA. Do not enable an output for a target
-        # that would round to zero, and turn off any output that was previously active.
         if target_current < (_I_RESOLUTION / 2):
-            self._allocated_power_w = 0.0  # CHANGED: do not let _step_requesting fall back to full power.
+            self._allocated_power_w = 0.0
             if self.state in (AdapterState.SET_VALUES, AdapterState.CHARGING):
                 await self._pause_locked("power allocation is zero or below DPM resolution")
             return
 
-        # Avoid toggling the physical output on every control tick when the
-        # allocation has not changed by at least one DPM set-point step.
         same_target = (
             math.isclose(self._set_voltage, target_voltage, abs_tol=_V_RESOLUTION / 2)
             and math.isclose(self._set_current, target_current, abs_tol=_I_RESOLUTION / 2)
@@ -696,18 +747,15 @@ class AdapterManager:
             return
 
         if self.state is AdapterState.CHARGING:
-            await self.set_output_state(False)
             self._set_state(AdapterState.REQUESTING)
 
         await self._apply_setpoints(target_voltage, target_current)
         self._set_voltage = target_voltage
         self._set_current = target_current
         self._attempts = 0
-        self._below_cutoff_since = None
         self._set_state(AdapterState.SET_VALUES)
 
     async def _step_charging(self) -> None:
-        # A failed read is tolerated until the cached state becomes stale.
         read_ok = await self.read_dpm_state()
         s = self.dpm_device.state
         if not read_ok:
@@ -722,20 +770,6 @@ class AdapterManager:
             raise AdapterError(
                 f"measured output ({s.voltage_measured} V / {s.current_measured} A) exceeds the programmed limits"
             )
-        if self.charge_complete():
-            await self.set_output_state(False)
-            logger.info("%s: charge complete (current below %.3f A)", self.name, self._require_request().cutoff_a)
-            self._set_state(AdapterState.CUTOFF)
-
-    async def _step_cutoff(self) -> None:
-        # Stay here until the robot leaves, otherwise a full battery would restart the cycle.
-        # (A WiFi request is released by its session instead; the station tells the rover to stop.)
-        if self.request_source == "comm":
-            return
-        if await self._tag_removed():
-            self.requested_values = None
-            self._allocated_power_w = None
-            self._set_state(AdapterState.IDLE)
 
     async def _step_error(self) -> None:
         if not self._output_off_confirmed:
@@ -748,5 +782,3 @@ class AdapterManager:
         if time.monotonic() - self._error_since >= self.error_retry_s:
             logger.info("%s: retrying setup", self.name)
             await self.setup_device()
-
-

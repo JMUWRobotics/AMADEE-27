@@ -1,43 +1,41 @@
-"""Anbindung des WLAN-Protokolls (comm_server.py) an die Adapter der Station.
+"""Session Bridge & Protocol Coordinator connecting CommInterfaces to EnergyManager & AdapterManagers.
 
-Aufgabenteilung
----------------
-* **Normalfall = WLAN.** Der Rover schickt seine Sollwerte in der Lade-Anfrage (target_values), die Station
-  reserviert einen Adapter, und mit dem ersten Heartbeat ("Rover steckt am Adapter") startet der Ladevorgang
-  direkt aus diesen Werten. Heartbeat-Watchdog und Ende-Meldungen laufen ebenfalls über das Protokoll.
-* **NFC = Notfall.** Hat ein Rover kein WLAN mehr (z. B. Akku komplett leer), startet die RFID-Karte weiterhin
-  einen Ladevorgang wie bisher - ohne Sitzung, ohne Watchdog. Abschaltbar mit ``comm.nfc_fallback: false``.
-* Ein vom WLAN reservierter Adapter liest keine Karte (eine Karte kann ihn nicht übernehmen), solange die
-  Sitzung läuft. Danach wird erst wieder eine Karte gelesen, wenn die alte einmal weg war.
-
-    Anfrage      -> freien Adapter reservieren (Slot), Werte und Leistung prüfen    -> ACCEPT / REJECT
-    1. Heartbeat -> Anfrage an den Adapter geben (Laden startet), ACK
-    Heartbeats   -> Watchdog; bleiben sie 15 s aus: Adapter sofort aus
-    Ende         -> Rover meldet COMPLETE, oder die Station sendet STOP (Ladeende, Fehler ...)
-
-Alle Methoden laufen im asyncio-Event-Loop der Station (derselbe wie die StateMachine).
+Coordinates the 4-phase low-current docking/undocking protocol across WiFi and NFC:
+  1. ``on_charge_request``      -> Checks station state & power budget, sets adapter to PILOT mode
+                                   (target voltage + ``pilot_current_a`` from system.yaml), marks slot RESERVED.
+  2. ``rover_docking_complete`` -> Verifies physical contact via ``adapter.check_rover_connected()``;
+                                   if connected, calls ``adapter.start_charging()`` (EnergyManager ramps current)
+                                   and marks slot CHARGING.
+  3. ``initiate_charge_complete`` -> Drops adapter back to PILOT mode (``pilot_current_a``) for arc-free
+                                   undocking, notifies attached interfaces, and marks slot COMPLETE.
+  4. ``rover_undocking_complete`` -> Calls ``adapter.stop_and_release()`` (0 V / 0 A, IDLE) and frees slot
+                                   back to UNDOCKED.
 """
+
 from __future__ import annotations
 
 import logging
 import math
 import time
 from dataclasses import dataclass, field, fields
-from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple, Union
+from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
-from raspcode.control.adapter_manager import AdapterManager, AdapterState, RequestedValues
-from raspcode.drivers.comm_protocol import DEFAULT_PORT, HEARTBEAT_INTERVAL_S, HEARTBEAT_TIMEOUT_S
-from raspcode.drivers.comm_server import Backend, CommServer, Rejection, Reservation, ServerConfig
+from raspcode.control.adapter_manager import (
+    AdapterError,
+    AdapterManager,
+    AdapterState as HardwareAdapterState,
+    RequestedValues,
+    TagDataError,
+)
 from raspcode.control.energy_manager import EnergyManager, allocate_max_min, allocate_proportional
 from raspcode.core.system_state import State
+from raspcode.drivers.comm_interface import CommInterface, ProtocolHandler, SlotPhase
+from raspcode.drivers.comm_protocol import DEFAULT_PORT, HEARTBEAT_INTERVAL_S, HEARTBEAT_TIMEOUT_S
+from raspcode.drivers.nfc_interface import NfcInterface
+from raspcode.drivers.wifi_interface import WifiInterface
 
-log = logging.getLogger("__name__")
+logger = logging.getLogger(__name__)
 
-_ACTIVE_STATES = (AdapterState.REQUESTING, AdapterState.SET_VALUES, AdapterState.CHARGING)
-_RUNNING_STATES = (AdapterState.SET_VALUES, AdapterState.CHARGING)
-_STATIONS_THAT_CAN_CHARGE = (State.IDLE, State.CHARGING)
-
-# Stationszustand -> (Ablehnungsgrund, retry_after_s oder None für den Standardwert)
 _REJECT_BY_STATE: Dict[State, Tuple[str, Optional[float]]] = {
     State.BOOT: ("station_booting", 10.0),
     State.FAULT: ("station_fault", None),
@@ -47,7 +45,6 @@ _REJECT_BY_STATE: Dict[State, Tuple[str, Optional[float]]] = {
     State.LOW_SOLAR_CHARGING: ("low_solar", None),
 }
 
-# Zustände, in denen die Station laufende Sitzungen beendet (Grund -> an den Rover)
 _STOP_BY_STATE: Dict[State, str] = {
     State.FAULT: "station_fault",
     State.DEBUG: "station_debug",
@@ -55,7 +52,7 @@ _STOP_BY_STATE: Dict[State, str] = {
 
 
 # --------------------------------------------------------------------------
-# Konfiguration (Abschnitt ``comm:`` in system.yaml)
+# Configuration (section ``comm:`` in system.yaml)
 # --------------------------------------------------------------------------
 @dataclass
 class CommConfig:
@@ -69,10 +66,13 @@ class CommConfig:
     stop_ack_timeout_s: float = 5.0
     reject_retry_after_s: float = 30.0
     check_interval_s: float = 0.5
-    min_charge_power_w: float = 20.0   # weniger verfügbare Leistung pro Rover lohnt sich nicht -> "insufficient_power"
-    start_timeout_s: float = 300.0     # freigegeben, aber der Adapter lädt nach so langer Zeit noch nicht (keine Leistung ...)
-    nfc_fallback: bool = True          # RFID-Karte startet im Notfall einen Ladevorgang ohne WLAN
-    default_cutoff_a: Optional[float] = None   # Abschaltstrom, wenn der Rover keinen schickt; None = Pflichtangabe
+    min_charge_power_w: float = 20.0
+    start_timeout_s: float = 300.0
+    nfc_fallback: bool = True
+    nfc_poll_interval_s: float = 0.5
+    nfc_docking_interval_s: float = 20.0
+    nfc_undock_interval_s: float = 20.0
+    default_cutoff_a: Optional[float] = None
 
     @classmethod
     def from_dict(cls, data: Optional[Mapping[str, Any]]) -> "CommConfig":
@@ -80,7 +80,6 @@ class CommConfig:
         allowed = {f.name for f in fields(cls)}
         unknown = sorted(set(data) - allowed)
         if unknown:
-            # Tippfehler in einer Sicherheitskonfiguration dürfen nicht stillschweigend ignoriert werden.
             raise ValueError(f"unknown key(s) in 'comm' section: {unknown}; allowed: {sorted(allowed)}")
         cfg = cls(**data)
         cfg.validate()
@@ -94,291 +93,557 @@ class CommConfig:
             raise ValueError(f"comm.host must be a non-empty string, got {self.host!r}")
         if isinstance(self.port, bool) or not isinstance(self.port, int) or not 0 <= self.port <= 65535:
             raise ValueError(f"comm.port must be an integer in 0..65535, got {self.port!r}")
-        for name in ("heartbeat_interval_s", "heartbeat_timeout_s", "request_timeout_s",
-                     "reservation_timeout_s", "stop_ack_timeout_s", "reject_retry_after_s",
-                     "check_interval_s", "min_charge_power_w", "start_timeout_s"):
+        for name in (
+            "heartbeat_interval_s",
+            "heartbeat_timeout_s",
+            "request_timeout_s",
+            "reservation_timeout_s",
+            "stop_ack_timeout_s",
+            "reject_retry_after_s",
+            "check_interval_s",
+            "min_charge_power_w",
+            "start_timeout_s",
+            "nfc_poll_interval_s",
+            "nfc_docking_interval_s",
+            "nfc_undock_interval_s",
+        ):
             value = getattr(self, name)
-            if isinstance(value, bool) or not isinstance(value, (int, float)) \
-                    or not math.isfinite(value) or value <= 0:
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or not math.isfinite(value)
+                or value <= 0
+            ):
                 raise ValueError(f"comm.{name} must be a positive number, got {value!r}")
         if self.default_cutoff_a is not None:
             value = self.default_cutoff_a
-            if isinstance(value, bool) or not isinstance(value, (int, float)) \
-                    or not math.isfinite(value) or value < 0:
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or not math.isfinite(value)
+                or value < 0
+            ):
                 raise ValueError(f"comm.default_cutoff_a must be null or a number >= 0, got {value!r}")
         if self.heartbeat_timeout_s <= self.heartbeat_interval_s:
             raise ValueError("comm.heartbeat_timeout_s must be larger than comm.heartbeat_interval_s")
 
-    def server_config(self) -> ServerConfig:
-        return ServerConfig(
-            host=self.host,
-            port=self.port,
-            heartbeat_interval=float(self.heartbeat_interval_s),
-            heartbeat_timeout=float(self.heartbeat_timeout_s),
-            request_timeout=float(self.request_timeout_s),
-            reservation_timeout=float(self.reservation_timeout_s),
-            stop_ack_timeout=float(self.stop_ack_timeout_s),
-            reject_retry_after=float(self.reject_retry_after_s),
-            check_interval=float(self.check_interval_s),
-        )
-
 
 # --------------------------------------------------------------------------
-# Ein reservierter Adapter
+# Active Session Record
 # --------------------------------------------------------------------------
-@dataclass(eq=False)
-class _Slot:
-    adapter: AdapterManager
+@dataclass
+class ActiveSession:
     rover_id: str
-    values: RequestedValues               # Sollwerte aus der Anfrage des Rovers
-    authorized: bool = False              # Anfrage ist an den Adapter gegeben, Laden läuft/darf laufen
-    waiting_since: Optional[float] = None  # seit wann freigegeben, aber der Adapter lädt noch nicht
-    last_status: Dict[str, Any] = field(default_factory=dict)
-
-    @property
-    def demand_w(self) -> float:
-        return self.values.power_w
+    slot_id: int
+    adapter: AdapterManager
+    values: RequestedValues
+    state: SlotPhase = SlotPhase.RESERVED
+    last_heartbeat: float = field(default_factory=time.monotonic)
+    interfaces: Dict[str, CommInterface] = field(default_factory=dict)
 
 
 # --------------------------------------------------------------------------
-# Das Backend
+# CommManager
 # --------------------------------------------------------------------------
-class CommManager(Backend):
-    def __init__(self, energy: EnergyManager, config: CommConfig,
-                 get_state: Callable[[], State]) -> None:
+class CommManager(ProtocolHandler):
+    def __init__(
+        self,
+        energy: EnergyManager,
+        config: Optional[CommConfig] = None,
+        get_state: Optional[Callable[[], State]] = None,
+        interfaces: Optional[List[CommInterface]] = None,
+    ) -> None:
         self.energy = energy
-        self.cfg = config
-        self._get_state = get_state
-        self._by_addr: Dict[int, _Slot] = {}      # DPM-Adresse -> reservierter Slot
-        self.server: Optional[CommServer] = None
+        self.cfg = config or CommConfig()
+        self._get_state = get_state or (lambda: State.IDLE)
 
-    # ---------------------------------------------------------------- Lebenszyklus
+        self.adapters: Dict[int, AdapterManager] = {a.dpm_address: a for a in energy.adapters}
+        self.adapter_states: Dict[int, SlotPhase] = {
+            a.dpm_address: SlotPhase.UNDOCKED for a in energy.adapters
+        }
+        self.by_rover: Dict[str, ActiveSession] = {}
+        self.by_slot: Dict[int, ActiveSession] = {}
+
+        if interfaces is not None:
+            self.interfaces = list(interfaces)
+        else:
+            self.interfaces = [
+                WifiInterface(
+                    host=self.cfg.host,
+                    port=self.cfg.port,
+                    default_cutoff_a=self.cfg.default_cutoff_a,
+                )
+            ]
+            if self.cfg.nfc_fallback and getattr(energy, "rfid_readers", None):
+                self.interfaces.append(
+                    NfcInterface(
+                        readers=energy.rfid_readers,
+                        poll_interval_s=self.cfg.nfc_poll_interval_s,
+                        docking_interval_s=self.cfg.nfc_docking_interval_s,
+                        undock_interval_s=self.cfg.nfc_undock_interval_s,
+                    )
+                )
+
+        for iface in self.interfaces:
+            iface.set_adapter_states(self.adapter_states)
+
+    # ------------------------------------------------------------------ Lifecycle & Gate
+
     async def start(self) -> None:
-        """Gate einsetzen und Server starten. Scheitert der Start, bleibt das Gate für WLAN-Adapter zu."""
+        """Install fail-closed power gate on EnergyManager and start all CommInterfaces."""
+        logger.info(
+            "Starting CommManager (interfaces=%s, slots=%s)",
+            [iface.name for iface in self.interfaces],
+            list(self.adapters.keys()),
+        )
         self.energy.adapter_gate = self.adapter_gate
-        for adapter in self.energy.adapters:
-            adapter.rfid_enabled = self.cfg.nfc_fallback
-        if not self.cfg.nfc_fallback:
-            log.warning("comm.nfc_fallback ist aus: RFID-Karten starten KEINE Ladevorgänge mehr.")
-        self.server = CommServer(self.cfg.server_config(), self)
-        await self.server.start()
+        for iface in self.interfaces:
+            await iface.start(handler=self)
+        logger.info("CommManager started successfully.")
 
     async def stop(self) -> None:
-        """Alle Sitzungen beenden (Ports stromlos) und den Server schließen."""
-        if self.server is not None:
-            await self.server.stop()
+        """Stop all CommInterfaces and release any active adapter outputs."""
+        logger.info("Stopping CommManager (%d active session(s))...", len(self.by_slot))
+        for iface in self.interfaces:
+            await iface.stop()
+        for session in list(self.by_slot.values()):
+            await self._abort_session(session, reason="station_shutdown")
+        logger.info("CommManager stopped.")
 
-    @property
-    def port(self) -> int:
-        return self.server.port if self.server is not None else self.cfg.port
-
-    def stop_session(self, rover_id: str, reason: str = "station_stop") -> None:
-        """Ende durch die Station für einen Rover (z. B. Not-Aus). Aus jedem Thread aufrufbar."""
-        self._require_server().stop_session(rover_id, reason)
-
-    def stop_all(self, reason: str = "station_stop") -> None:
-        """Wie stop_session, für alle Rover."""
-        self._require_server().stop_all(reason)
-
-    def _require_server(self) -> CommServer:
-        if self.server is None:
-            raise RuntimeError("CommManager.start() wurde nicht aufgerufen")
-        return self.server
-
-    # ---------------------------------------------------------------- Gate
     def adapter_gate(self, adapter: AdapterManager) -> bool:
-        """Darf dieser Adapter laden?
+        """Allow an adapter to output power only while it belongs to an active session."""
+        session = self.by_slot.get(adapter.dpm_address)
+        return session is not None and session.state in (
+            SlotPhase.RESERVED,
+            SlotPhase.CHARGING,
+            SlotPhase.COMPLETE,
+        )
 
-        * Adapter mit WLAN-Sitzung: nur, solange die Sitzung freigegeben ist.
-        * Adapter ohne Sitzung: ja - das ist der NFC-Notfallweg (ist er abgeschaltet, liest der Adapter
-          keine Karte und hat nie eine Anfrage).
-        """
-        slot = self._by_addr.get(adapter.dpm_address)
-        return True if slot is None else slot.authorized
+    # ------------------------------------------------------------------ Periodic Supervision
 
-    # ---------------------------------------------------------------- Backend: reserve
-    async def reserve(self, rover_id: str, target_values: Dict[str, Any]) -> Union[Reservation, Rejection]:
-        # Achtung: zwischen Auswahl des Adapters und dem Eintragen in _by_addr darf KEIN await stehen,
-        # sonst könnten zwei gleichzeitige Anfragen denselben Adapter bekommen.
-        state = self._get_state()
-        if state in _REJECT_BY_STATE:
-            reason, retry = _REJECT_BY_STATE[state]
-            log.info("Anfrage von %s abgelehnt: Station im Zustand %s", rover_id, state.name)
-            return Rejection(reason, retry)
+    async def step(self) -> None:
+        """Called every control tick by StateMachine to sync hardware events back to sessions."""
+        station_state = self._get_state()
+        stop_reason = _STOP_BY_STATE.get(station_state)
 
+        for session in list(self.by_slot.values()):
+            adp = session.adapter
+            if stop_reason is not None:
+                if session.state == SlotPhase.CHARGING:
+                    # Rover is physically docked: drop to PILOT mode (COMPLETE) instead of hard-cutting 0 V
+                    logger.warning(
+                        "Station state %s during active charge on slot %d (rover %s) -> throttling to PILOT",
+                        station_state.name,
+                        session.slot_id,
+                        session.rover_id,
+                    )
+                    first_iface = next(iter(session.interfaces.values()), None)
+                    if first_iface is not None:
+                        await self.initiate_charge_complete(
+                            interface=first_iface,
+                            rover_id=session.rover_id,
+                            slot_id=session.slot_id,
+                            reason=stop_reason,
+                        )
+                elif session.state == SlotPhase.RESERVED:
+                    # Not docked yet: safe to shut port off and free slot immediately
+                    await self._abort_session(session, reason=stop_reason)
+                continue
+
+            if adp.state is HardwareAdapterState.ERROR:
+                await self._abort_session(session, reason="adapter_fault")
+                continue
+
+    async def _abort_session(self, session: ActiveSession, reason: str) -> None:
+        logger.warning("Aborting session for rover %s on slot %d: %s", session.rover_id, session.slot_id, reason)
         try:
-            values = self._parse_request(target_values)
-        except ValueError as exc:
-            log.info("Anfrage von %s abgelehnt: %s", rover_id, exc)
-            return Rejection("invalid_target_values")
+            await session.adapter.stop_and_release()
+        except Exception:
+            logger.critical("Failed to stop adapter %s during abort", session.adapter.name, exc_info=True)
+        for iface in list(session.interfaces.values()):
+            await iface.throttle_power_undocking(session.rover_id, reason=reason)
+        self.adapter_states[session.slot_id] = SlotPhase.UNDOCKED
+        self.by_rover.pop(session.rover_id, None)
+        self.by_slot.pop(session.slot_id, None)
 
-        fitting = [a for a in self.energy.adapters
-                   if values.voltage_v <= a.dpm_max_voltage and values.current_a <= a.dpm_max_current]
-        if not fitting:
-            log.info("Anfrage von %s abgelehnt: kein Adapter kann %s liefern", rover_id, values)
-            return Rejection("unsupported_target_values")
-        try:
-            values.validate(fitting[0].dpm_max_voltage, fitting[0].dpm_max_current)   # u. a. Abschaltstrom < Ladestrom
-        except ValueError as exc:
-            log.info("Anfrage von %s abgelehnt: %s", rover_id, exc)
-            return Rejection("invalid_target_values")
+    # ------------------------------------------------------------------ Helpers
 
-        free = [a for a in fitting
-                if a.state is AdapterState.IDLE and a.dpm_address not in self._by_addr]
+    def _find_session(
+        self, rover_id: Optional[str] = None, slot_id: Optional[int] = None
+    ) -> Optional[ActiveSession]:
+        if rover_id is not None and str(rover_id) != "":
+            session = self.by_rover.get(str(rover_id))
+            if session is not None:
+                return session
+        if slot_id is not None:
+            return self.by_slot.get(slot_id)
+        return None
+
+    def _pick_free_slot(self, values: RequestedValues) -> Optional[int]:
+        free = [
+            a
+            for addr, a in self.adapters.items()
+            if self.adapter_states.get(addr) == SlotPhase.UNDOCKED
+            and addr not in self.by_slot
+            and a.state is HardwareAdapterState.IDLE
+            and values.voltage_v <= a.dpm_max_voltage
+            and values.current_a <= a.dpm_max_current
+        ]
         if not free:
-            log.info("Anfrage von %s abgelehnt: kein freier Adapter", rover_id)
-            return Rejection("no_free_slot")
-        # Kleinste ausreichende Spannungsklasse zuerst: die 60-V-Adapter bleiben für 60-V-Rover frei.
-        adapter = min(free, key=lambda a: (a.dpm_max_voltage, a.dpm_address))
-
-        rejection = self._check_power(values.power_w)
-        if rejection is not None:
-            log.info("Anfrage von %s abgelehnt: %s (Bedarf %.0f W)", rover_id, rejection.reason, values.power_w)
-            return rejection
-
-        slot = _Slot(adapter=adapter, rover_id=rover_id, values=values)
-        self._by_addr[adapter.dpm_address] = slot
-        adapter.rfid_enabled = False       # ab jetzt gehört der Adapter dieser Sitzung; eine Karte kann ihn nicht übernehmen
-        
-        return Reservation(rover_id=rover_id, slot_id=adapter.dpm_address,
-                           target_values=dict(target_values), context=slot)
-
-    def _parse_request(self, target_values: Mapping[str, Any]) -> RequestedValues:
-        """voltage_v und current_a sind Pflicht, cutoff_a (oder comm.default_cutoff_a) ebenfalls, battery_type optional.
-        Unbekannte Schlüssel werden ignoriert."""
-        def number(key: str, default: Optional[float] = None, minimum_exclusive: bool = True) -> float:
-            if key not in target_values:
-                if default is None:
-                    raise ValueError(f"target_values.{key} fehlt")
-                return default
-            value = target_values[key]
-            if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) \
-                    or (value <= 0 if minimum_exclusive else value < 0):
-                raise ValueError(f"target_values.{key} muss eine {'positive' if minimum_exclusive else 'nicht negative'} "
-                                 f"Zahl sein, erhalten: {value!r}")
-            return float(value)
-        rover_id = target_values.get("rover_id")
-        if not isinstance(rover_id, str) or not rover_id:
-            raise ValueError(f"target_values.rover_id muss eine nicht-leere Zeichenkette sein, erhalten: {rover_id!r}")
-        voltage = number("voltage_v")
-        current = number("current_a")
-        cutoff = number("cutoff_a", self.cfg.default_cutoff_a, minimum_exclusive=False)
-        battery_type = target_values.get("battery_type", 0)
-        if isinstance(battery_type, bool) or not isinstance(battery_type, int) or not 0 <= battery_type <= 255:
-            raise ValueError(f"target_values.battery_type muss eine ganze Zahl 0..255 sein, erhalten: {battery_type!r}")
-        return RequestedValues(robot_id=rover_id, tag_id=0, voltage_v=voltage, current_a=current,
-                               cutoff_a=cutoff, battery_type=battery_type)
-
-    def _fair(self, demands: List[float], budget: float) -> List[float]:
-        allocator = allocate_proportional if self.energy.allocation_policies == "proportional" else allocate_max_min
-        return allocator(demands, max(0.0, budget))
-
-    def _existing_demands(self) -> List[float]:
-        """Leistungsbedarf aller Adapter, die Leistung bekommen oder bald bekommen (WLAN und NFC-Notfall)."""
-        demands: List[float] = []
-        for adapter in self.energy.adapters:
-            slot = self._by_addr.get(adapter.dpm_address)
-            if slot is not None and adapter.state is AdapterState.IDLE:
-                demands.append(slot.demand_w)                       # reserviert, Rover noch unterwegs
-            elif adapter.state in _ACTIVE_STATES:
-                demands.append(adapter.requested_power_w or (slot.demand_w if slot else 0.0))
-        return demands
-
-    def _check_power(self, demand_w: float) -> Optional[Rejection]:
-        """Reicht die verfügbare Leistung (Netzteil-Limit bzw. MPPT) für einen weiteren Rover?"""
-        limit = self.energy.power_limit_reached()
-        if limit is None:                       # unbegrenzte Versorgung
             return None
-        allocation = self._fair(self._existing_demands() + [demand_w], limit)
+        best = min(free, key=lambda a: (a.dpm_max_voltage, a.dpm_address))
+        return best.dpm_address
+
+    def _check_power(self, demand_w: float) -> Optional[str]:
+        """Verify that available MPPT/PSU watts can serve an additional rover."""
+        limit = self.energy.power_limit_reached()
+        if limit is None:
+            return None
+        existing = [s.values.power_w for s in self.by_slot.values()]
+        allocator = (
+            allocate_proportional
+            if self.energy.allocation_policies == "proportional"
+            else allocate_max_min
+        )
+        allocation = allocator(existing + [demand_w], max(0.0, limit))
         share = allocation[-1]
         needed = min(self.cfg.min_charge_power_w, demand_w)
         if share + 1e-9 < needed:
-            return Rejection("insufficient_power")
+            return "insufficient_power"
         return None
 
-    # ---------------------------------------------------------------- Backend: authorize / deactivate / release
-    async def authorize(self, reservation: Reservation) -> None:
-        """Erster Heartbeat: die Sollwerte des Rovers gehen an den Adapter, das Laden startet (nach Leistungsverteilung)."""
-        slot: _Slot = reservation.context
-        adapter = slot.adapter
-        state = self._get_state()
-        if state in _STOP_BY_STATE or state is State.BOOT:
-            raise RuntimeError(f"station state {state.name}")
-        if adapter.output_voltage_v < adapter._set_voltage:
-            await adapter.start_request(slot.values, "comm")     # AdapterError, wenn er nicht IDLE ist (ERROR, OFF ...)
-        else:
-            raise RuntimeError(f"{adapter.name} is not connected to the rover")
-        slot.authorized = True                               # (kein await dazwischen)
-        log.info("%s: Laden für Rover %s gestartet (%s)", adapter.name, slot.rover_id, slot.values)
+    # ------------------------------------------------------------------
+    # Phase 1: CHARGE_REQUEST (from WiFi OR NFC) -> Pilot Current ON
+    # ------------------------------------------------------------------
+    async def on_charge_request(
+        self,
+        interface: CommInterface,
+        rover_id: str,
+        values: RequestedValues,
+        slot_id: Optional[int] = None,
+    ) -> bool:
+        rover_id = str(rover_id)
+        logger.info(
+            "[%s] Charge request from rover %s (V=%.2f V, I=%.2f A, P=%.1f W, slot_hint=%s)",
+            interface.name,
+            rover_id,
+            values.voltage_v,
+            values.current_a,
+            values.power_w,
+            slot_id,
+        )
+        existing = self._find_session(rover_id=rover_id, slot_id=slot_id)
 
-    async def deactivate(self, reservation: Reservation, reason: str) -> bool:
-        """Adapter stromlos schalten. True, wenn danach sicher aus.
+        if existing is not None:
+            # SCENARIO 4: Started with NFC -> Switched to WiFi!
+            if interface.name == "wifi":
+                logger.info(
+                    "[wifi] Attaching WiFi interface to existing session for rover %s on slot %d (phase=%s)",
+                    existing.rover_id,
+                    existing.slot_id,
+                    existing.state.value,
+                )
+                existing.interfaces["wifi"] = interface
+                await interface.send_allocation(
+                    rover_id=existing.rover_id,
+                    slot_id=existing.slot_id,
+                    success=True,
+                )
+                return True
 
-        Reihenfolge ist Absicht: erst das Gate schließen (der EnergyManager startet den Adapter dann nicht
-        wieder), dann Pause + erzwungenes Abschalten in einem Zug unter der Sperre des Adapters. Ein gerade
-        laufender step() wird abgewartet und kann den Ausgang danach nicht wieder einschalten.
-        """
-        slot: _Slot = reservation.context
-        adapter = slot.adapter
-        was_authorized = slot.authorized
-        slot.authorized = False
-        if not (was_authorized or adapter.state in _RUNNING_STATES):
-            return True
-        try:
-            await adapter.force_off(f"comm: {reason}")   # unter der Adapter-Sperre: kein step() läuft dazwischen
-        except Exception:  # noqa: BLE001
-            log.critical("%s: Ausgang konnte nicht abgeschaltet werden (%s)", adapter.name, reason, exc_info=True)
+            # SCENARIO 3: Started with WiFi (already CHARGING) -> NFC tag tapped to initiate undock/stop!
+            if interface.name == "nfc" and existing.state == SlotPhase.CHARGING:
+                logger.warning(
+                    "[nfc] NFC stop/kill triggered on active session for rover %s on slot %d",
+                    existing.rover_id,
+                    existing.slot_id,
+                )
+                return await self.initiate_charge_complete(
+                    interface=interface,
+                    rover_id=existing.rover_id,
+                    slot_id=existing.slot_id,
+                    reason="killed_via_nfc",
+                )
+
+        # Check overall station state (BOOT, FAULT, LOW_BATTERY, ...)
+        station_state = self._get_state()
+        if station_state in _REJECT_BY_STATE:
+            reason, retry = _REJECT_BY_STATE[station_state]
+            logger.info(
+                "[%s] Rejecting request from rover %s: station in state %s (%s)",
+                interface.name,
+                rover_id,
+                station_state.name,
+                reason,
+            )
+            await interface.send_allocation(
+                rover_id=rover_id,
+                slot_id=slot_id if slot_id is not None else -1,
+                success=False,
+                reason=reason,
+                retry_after_s=retry or self.cfg.reject_retry_after_s,
+            )
             return False
-        log.info("%s: Ausgang aus (%s)", adapter.name, reason)
+
+        # Pick or verify target slot
+        target_slot = slot_id if slot_id is not None else self._pick_free_slot(values)
+        if (
+            target_slot is None
+            or target_slot not in self.adapters
+            or self.adapter_states.get(target_slot) != SlotPhase.UNDOCKED
+            or self.adapters[target_slot].state is not HardwareAdapterState.IDLE
+        ):
+            logger.info(
+                "[%s] Rejecting request from rover %s: no free fitting slot available (slot_hint=%s)",
+                interface.name,
+                rover_id,
+                slot_id,
+            )
+            await interface.send_allocation(
+                rover_id=rover_id,
+                slot_id=target_slot if target_slot is not None else -1,
+                success=False,
+                reason="no_free_slot",
+                retry_after_s=self.cfg.reject_retry_after_s,
+            )
+            return False
+
+        adapter = self.adapters[target_slot]
+        try:
+            values.validate(adapter.dpm_max_voltage, adapter.dpm_max_current)
+        except (ValueError, TagDataError) as exc:
+            logger.info("[%s] Charge request from %s invalid for %s: %s", interface.name, rover_id, adapter.name, exc)
+            await interface.send_allocation(
+                rover_id=rover_id,
+                slot_id=target_slot,
+                success=False,
+                reason="invalid_target_values",
+                retry_after_s=self.cfg.reject_retry_after_s,
+            )
+            return False
+
+        # Check power budget
+        power_reject = self._check_power(values.power_w)
+        if power_reject is not None:
+            logger.info(
+                "[%s] Rejecting request from rover %s: %s (demand=%.1f W)",
+                interface.name,
+                rover_id,
+                power_reject,
+                values.power_w,
+            )
+            await interface.send_allocation(
+                rover_id=rover_id,
+                slot_id=target_slot,
+                success=False,
+                reason=power_reject,
+                retry_after_s=self.cfg.reject_retry_after_s,
+            )
+            return False
+
+        session = ActiveSession(
+            rover_id=rover_id,
+            slot_id=target_slot,
+            adapter=adapter,
+            values=values,
+            state=SlotPhase.RESERVED,
+            interfaces={interface.name: interface},
+        )
+        self.by_rover[rover_id] = session
+        self.by_slot[target_slot] = session
+        self.adapter_states[target_slot] = SlotPhase.RESERVED
+
+        # Set target voltage and pilot_current_a (from system.yaml) on the DPM86xx
+        try:
+            await adapter.set_pilot_mode(values, source=interface.name)
+        except (AdapterError, Exception) as exc:
+            logger.error("Failed to enable pilot mode on %s: %s", adapter.name, exc, exc_info=True)
+            self.adapter_states[target_slot] = SlotPhase.UNDOCKED
+            self.by_rover.pop(rover_id, None)
+            self.by_slot.pop(target_slot, None)
+            await interface.send_allocation(
+                rover_id=rover_id,
+                slot_id=target_slot,
+                success=False,
+                reason="adapter_fault",
+                retry_after_s=self.cfg.reject_retry_after_s,
+            )
+            return False
+
+        logger.info(
+            "[%s] Slot %d RESERVED for rover %s (pilot %.2f V / %.3f A)",
+            interface.name,
+            target_slot,
+            rover_id,
+            values.voltage_v,
+            adapter.pilot_current_a,
+        )
+        await interface.send_allocation(
+            rover_id=rover_id,
+            slot_id=target_slot,
+            success=True,
+        )
         return True
 
-    async def release(self, reservation: Reservation) -> None:
-        """Sitzung vorbei: Adapter zurück auf IDLE, Slot frei. Der Adapter liest danach wieder Karten (Notfallweg)."""
-        slot: _Slot = reservation.context
-        adapter = slot.adapter
-        slot.authorized = False
+    # ------------------------------------------------------------------
+    # Phase 2: Docking Complete -> Check Contact & Ramp Up Current
+    # ------------------------------------------------------------------
+    async def rover_docking_complete(
+        self,
+        interface: CommInterface,
+        rover_id: Optional[str] = None,
+        slot_id: Optional[int] = None,
+    ) -> bool:
+        session = self._find_session(rover_id=rover_id, slot_id=slot_id)
+        if session is None:
+            logger.warning(
+                "[%s] Docking complete ignored: no active session (rover_id=%s, slot_id=%s)",
+                interface.name,
+                rover_id,
+                slot_id,
+            )
+            return False
+
+        session.interfaces[interface.name] = interface
+        session.last_heartbeat = time.monotonic()
+
+        # Already charging (e.g. periodic WiFi heartbeat while charging) -> confirm OK
+        if session.state == SlotPhase.CHARGING:
+            logger.debug(
+                "[%s] Heartbeat OK for rover %s on slot %d (adapter=%s)",
+                interface.name,
+                session.rover_id,
+                session.slot_id,
+                session.adapter.state.name,
+            )
+            await interface.successful_connection(
+                rover_id=session.rover_id,
+                slot_id=session.slot_id,
+                success=True,
+                extra={"adapter_state": session.adapter.state.name},
+            )
+            return True
+
+        # Check physical electrical contact using pilot current telemetry
+        connection_ok = await session.adapter.check_rover_connected()
+        if not connection_ok:
+            logger.info(
+                "[%s] Docking check on %s (rover %s): no electrical contact detected yet",
+                interface.name,
+                session.adapter.name,
+                session.rover_id,
+            )
+            await interface.successful_connection(
+                rover_id=session.rover_id,
+                slot_id=session.slot_id,
+                success=False,
+            )
+            return False
+
+        # Contact confirmed -> transition adapter to REQUESTING so EnergyManager ramps up current
         try:
-            await adapter.release_request()
-        except Exception:  # noqa: BLE001
-            log.critical("%s: Freigabe der Anfrage fehlgeschlagen", adapter.name, exc_info=True)
-        if self._by_addr.get(adapter.dpm_address) is slot:
-            del self._by_addr[adapter.dpm_address]
-            adapter.rfid_enabled = self.cfg.nfc_fallback
+            await session.adapter.start_charging(source=interface.name)
+        except Exception as exc:
+            logger.error("Failed to start full charging on %s: %s", session.adapter.name, exc, exc_info=True)
+            await self._abort_session(session, reason="port_enable_failed")
+            return False
 
-    # ---------------------------------------------------------------- Backend: check / ack_info / on_status
-    def check(self, reservation: Reservation) -> Optional[str]:
-        """Alle check_interval_s aufgerufen. Ein Text beendet die Sitzung durch die Station."""
-        slot: _Slot = reservation.context
-        adapter = slot.adapter
+        session.state = SlotPhase.CHARGING
+        self.adapter_states[session.slot_id] = SlotPhase.CHARGING
+        logger.info(
+            "[%s] Electrical contact confirmed on slot %d for rover %s -> CHARGING (target %.2f V / %.2f A)",
+            interface.name,
+            session.slot_id,
+            session.rover_id,
+            session.values.voltage_v,
+            session.values.current_a,
+        )
 
-        station = self._get_state()
-        stop = _STOP_BY_STATE.get(station)
-        if stop is not None:
-            return stop
-        if adapter.state is AdapterState.ERROR:
-            return "adapter_fault"
-        if adapter.state is AdapterState.OFF:
-            return "adapter_off"
-        if slot.authorized and adapter.state is AdapterState.CUTOFF:
-            return "charge_complete"
+        await interface.successful_connection(
+            rover_id=session.rover_id,
+            slot_id=session.slot_id,
+            success=True,
+            extra={"port": "activated"},
+        )
+        return True
 
-        # Freigegeben, aber der Adapter lädt lange nicht (z. B. keine Leistung): Slot nicht ewig blockieren.
-        # Warten wegen niedrigem Akku / wenig Solar zählt nicht.
-        if (slot.authorized and adapter.state in (AdapterState.IDLE, AdapterState.REQUESTING)
-                and station in _STATIONS_THAT_CAN_CHARGE):
-            now = time.monotonic()
-            if slot.waiting_since is None:
-                slot.waiting_since = now
-            elif now - slot.waiting_since > self.cfg.start_timeout_s:
-                return "charge_not_started"
-        else:
-            slot.waiting_since = None
-        return None
+    # ------------------------------------------------------------------
+    # Phase 3: Initiate Charge Complete -> Throttle back to Pilot Current
+    # ------------------------------------------------------------------
+    async def initiate_charge_complete(
+        self,
+        interface: CommInterface,
+        rover_id: Optional[str] = None,
+        slot_id: Optional[int] = None,
+        reason: str = "complete",
+    ) -> bool:
+        session = self._find_session(rover_id=rover_id, slot_id=slot_id)
+        if session is None:
+            logger.warning(
+                "[%s] initiate_charge_complete ignored: no session (rover_id=%s, slot_id=%s)",
+                interface.name,
+                rover_id,
+                slot_id,
+            )
+            return False
 
-    def ack_info(self, reservation: Reservation) -> Dict[str, Any]:
-        slot: _Slot = reservation.context
-        return {"adapter_state": slot.adapter.state.name}
+        logger.info(
+            "[%s] Charge complete initiated for rover %s on slot %d (reason=%s) -> throttling to PILOT",
+            interface.name,
+            session.rover_id,
+            session.slot_id,
+            reason,
+        )
+        session.interfaces[interface.name] = interface
+        session.state = SlotPhase.COMPLETE
+        self.adapter_states[session.slot_id] = SlotPhase.COMPLETE
 
-    def on_status(self, reservation: Reservation, status: Dict[str, Any]) -> None:
-        slot: _Slot = reservation.context
-        slot.last_status = status
+        # Throttle DPM86xx down to pilot_current_a (from system.yaml) for arc-free undocking
+        try:
+            await session.adapter.set_pilot_mode(session.values, source=interface.name)
+        except Exception as exc:
+            logger.error("Failed to throttle %s to pilot mode; forcing off: %s", session.adapter.name, exc, exc_info=True)
+            await self._abort_session(session, reason="throttle_failed")
+            return False
+
+        for iface in list(session.interfaces.values()):
+            await iface.throttle_power_undocking(session.rover_id, reason=reason)
+
+        return True
+
+    # ------------------------------------------------------------------
+    # Phase 4: Rover Undocking Complete -> Port Off & End Session
+    # ------------------------------------------------------------------
+    async def rover_undocking_complete(
+        self,
+        interface: CommInterface,
+        rover_id: Optional[str] = None,
+        slot_id: Optional[int] = None,
+        reason: str = "stop",
+    ) -> bool:
+        session = self._find_session(rover_id=rover_id, slot_id=slot_id)
+        if session is None:
+            logger.debug(
+                "[%s] rover_undocking_complete ignored: no session (rover_id=%s, slot_id=%s)",
+                interface.name,
+                rover_id,
+                slot_id,
+            )
+            return False
+
+        try:
+            await session.adapter.stop_and_release()
+        except Exception:
+            logger.critical("Failed to switch off %s after undocking!", session.adapter.name, exc_info=True)
+
+        self.adapter_states[session.slot_id] = SlotPhase.UNDOCKED
+        self.by_rover.pop(session.rover_id, None)
+        self.by_slot.pop(session.slot_id, None)
+        logger.info(
+            "[%s] Undocking complete for rover %s on slot %d -> port OFF & slot UNDOCKED (%s)",
+            interface.name,
+            session.rover_id,
+            session.slot_id,
+            reason,
+        )
+        return True

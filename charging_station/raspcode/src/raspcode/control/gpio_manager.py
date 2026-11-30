@@ -45,6 +45,7 @@ class GPIOManager:
         self.watchdog_ping = int(config.get("watchdog_ping", 27))
 
         self.switches = [(d["dpm_address"],d["gpio_pin"]) for d in devices]
+        self._last_light_state: tuple | None = None
         self.setup_gpio()
 
     def setup_gpio(self) -> None:
@@ -65,6 +66,12 @@ class GPIOManager:
             GPIO.setup(pin, GPIO.IN)
         GPIO.setup(self.watchdog_enable_pin, GPIO.OUT)
         GPIO.setup(self.watchdog_ping, GPIO.OUT)
+        logger.info(
+            "GPIO configured (BCM): power_supply_pin=%d, mppt_pin=%d, adapter_switches=%s",
+            self.power_supply_pin,
+            self.mppt_pin,
+            self.switches,
+        )
 
     # ------------------------------------------------------------------ power selector
 
@@ -81,13 +88,28 @@ class GPIOManager:
             state = PowerSelectorState.UNDEFINED
 
         if state == PowerSelectorState.UNDEFINED:
+            logger.error(
+                "Power selector in UNDEFINED state (mppt_active=%s, supply_active=%s)",
+                mppt_active,
+                supply_active,
+            )
             raise RuntimeError("Power selector is in an undefined state")
-        
+
+        logger.info("Power selector state read: %s", state.name)
         return state
 
     def set_light(self, state: State) -> None:
         """Set the light state based on the provided State enum."""
         light_state = light_state_dict.get(state, (LightState.OFF, LightState.OFF, LightState.OFF))
+        if light_state != self._last_light_state:
+            logger.debug(
+                "Stack light changed for state %s -> (G=%s, Y=%s, R=%s)",
+                state.name,
+                light_state[0],
+                light_state[1],
+                light_state[2],
+            )
+            self._last_light_state = light_state
         self._apply_light(light_state)
 
     # was a second ``set_light`` that silently replaced the one above (Python has no overloading)
@@ -118,4 +140,5 @@ class GPIOManager:
         switch_states = {}
         for addr, pin in self.switches:
             switch_states[addr] = GPIO.input(pin) == GPIO.HIGH  # Assuming active-high switches
+        logger.info("Adapter enable switches read: %s", switch_states)
         return switch_states
