@@ -1,0 +1,12 @@
+# "Bestätigung, dass er weg ist" -> "ACK" (port off, session over).
+# Call it after the rover has driven away. Allowed in state COMPLETED. On RESULT_OK the
+# session is over and the state becomes IDLE.
+# The call blocks until the station answered (parameter response_timeout_s).
+---
+uint8 RESULT_OK = 0
+uint8 RESULT_REJECTED_BY_STATION = 1   # the station refused
+uint8 RESULT_COMMUNICATION_ERROR = 2   # broker/station not reachable, no answer, unusable answer
+
+bool success
+uint8 result_code
+string message

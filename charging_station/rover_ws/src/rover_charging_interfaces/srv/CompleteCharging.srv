@@ -1,0 +1,14 @@
+# "Ladevorgang beendet (Complete)": the station lowers the current. The diagram has no
+# answer to it; the station answers with an acknowledgement here, so the docking process
+# knows the message arrived before it drives away.
+# Allowed in SLOT_ASSIGNED (docking was given up, gives the slot back), CHARGING and
+# COMPLETED (repeating is harmless). On RESULT_OK the state becomes COMPLETED.
+# The call blocks until the station answered (parameter response_timeout_s).
+---
+uint8 RESULT_OK = 0
+uint8 RESULT_REJECTED_BY_STATION = 1   # the station refused
+uint8 RESULT_COMMUNICATION_ERROR = 2   # broker/station not reachable, no answer, unusable answer
+
+bool success
+uint8 result_code
+string message

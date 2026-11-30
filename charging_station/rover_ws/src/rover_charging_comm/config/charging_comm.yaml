@@ -1,0 +1,22 @@
+charging_comm:
+  ros__parameters:
+    # --- identity
+    # One MQTT topic level: no '/', '+' or '#'. The station sees it in the topic
+    # <topic_prefix>/rover/<rover_id>/request.
+    rover_id: "Kevin"
+
+    # --- MQTT broker on the charging station
+    mqtt_host: "192.168.0.10"
+    mqtt_port: 1883
+    mqtt_username: ""            # empty = anonymous
+    mqtt_password: ""
+    mqtt_keepalive_s: 10         # a dead Wi-Fi link is noticed after about 1.5 x this
+    topic_prefix: "charging"
+
+    # --- timeouts [s]
+    response_timeout_s: 5.0      # limit of one request/answer exchange with the station
+
+    # Voltage [V] and current [A] that charging/request_charge asks the station for when the
+    # request has 0 in the field. Write them as decimals (24.0), not as integers.
+    default_voltage: 24.0
+    default_current: 5.0

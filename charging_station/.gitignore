@@ -12,3 +12,39 @@ __pycache__/
 *.pyc
 
 settings.json
+
+# ROS 2 Build- und Laufzeitartefakte
+build/
+install/
+log/
+
+# Python-Artefakte & virtuelle Umgebungen
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+venv/
+env/
+
+# C / C++ Artefakte (falls außerhalb von build/ erzeugt)
+*.o
+*.so
+*.a
+*.out
+*.d
+compile_commands.json
+
+# IDE & Editor
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Betriebssystem
+.DS_Store
+Thumbs.db

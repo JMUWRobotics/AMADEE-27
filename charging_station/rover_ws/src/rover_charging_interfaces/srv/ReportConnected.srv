@@ -1,0 +1,14 @@
+# "Angedockt" -> "Bestätigung" (Connection vorhanden, the station raised the current)
+#             or "Reject" (Connection nicht vorhanden, the rover tries again).
+# Call it every time the docking process has docked. Allowed in state SLOT_ASSIGNED.
+# On RESULT_OK the state becomes CHARGING; on a refusal it stays SLOT_ASSIGNED.
+# The call blocks until the station answered (parameter response_timeout_s).
+---
+uint8 RESULT_OK = 0                    # connection confirmed, charging
+uint8 RESULT_REJECTED_BY_STATION = 1   # "Connection nicht vorhanden": dock again and call again
+uint8 RESULT_COMMUNICATION_ERROR = 2   # broker/station not reachable, no answer, unusable answer
+
+bool success
+uint8 result_code
+string message
+

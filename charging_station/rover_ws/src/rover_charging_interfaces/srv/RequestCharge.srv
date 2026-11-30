@@ -1,0 +1,24 @@
+# "Lade-Anfrage (Rover-ID, Spannung, Stromstärke)" -> "Bestätigung, Slot-Zuweisung,
+# Dict(ArUco ID, Transformation zum Charging Adapter)" or "Ablehnung / Warten".
+# Allowed in state IDLE. On success the state becomes SLOT_ASSIGNED.
+# The call blocks until the station answered (parameter response_timeout_s).
+string rover_id	       # name of the rover
+float64 voltage        # wanted voltage [V]; 0 = parameter default_voltage
+float64 current        # wanted current [A]; 0 = parameter default_current
+---
+uint8 RESULT_OK = 0
+uint8 RESULT_REJECTED_BY_STATION = 1   # "No capacity": the rover gives up / drives on
+uint8 RESULT_COMMUNICATION_ERROR = 2   # broker/station not reachable, no answer, unusable answer
+uint8 RESULT_INVALID_ARGUMENT = 3     # voltage or current is negative or not a number
+
+bool success
+uint8 result_code
+string message
+
+# on RESULT_OK
+int32 slot_id
+int32[] aruco_ids
+geometry_msgs/Transform[] adapter_transforms   # transformation to the charging adapter
+
+# on RESULT_REJECTED_BY_STATION: the station's hint how long to wait [s] (0 = none)
+float32 retry_after_s

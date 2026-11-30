@@ -1,0 +1,9 @@
+---
+uint8 RESULT_OK = 0
+uint8 RESULT_REJECTED_BY_STATION = 1   # "No capacity": the rover gives up / drives on
+uint8 RESULT_COMMUNICATION_ERROR = 2   # broker/station not reachable, no answer, unusable answer
+
+bool success
+uint8 result_code
+string message
+
