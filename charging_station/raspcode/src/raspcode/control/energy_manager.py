@@ -73,6 +73,7 @@ def load_system_config(
         raise ValueError(f"duplicate mfrc_chip_select in config: {chip_selects}")
 
     pilot_current_a = float(dpm_config.get("pilot_current_a", 0.1))
+    nfc_enabled = bool(config.get("comm", {}).get("nfc_fallback", True))
 
     # One lock per physical bus, shared by all devices on it
     dpm_lock = asyncio.Lock()
@@ -98,17 +99,18 @@ def load_system_config(
                 dpm_lock=dpm_lock,
             )
         )
-        rfid_readers.append(
-            RFID_manager(
-                mfrc_spi_bus=dpm_config["mfrc_spi_bus"],
-                mfrc_chip_select=dev["mfrc_chip_select"],
-                mfrc_baud_rate=dpm_config["mfrc_baudrate"],
-                mfrc_pin_rst=dpm_config["mfrc_pin_rst"],
-                mfrc_pin_mode=GPIO.BCM,
-                mfrc_lock=mfrc_lock,
-                rfid_address=dev["dpm_address"],
+        if nfc_enabled:
+            rfid_readers.append(
+                RFID_manager(
+                    mfrc_spi_bus=dpm_config["mfrc_spi_bus"],
+                    mfrc_chip_select=dev["mfrc_chip_select"],
+                    mfrc_baud_rate=dpm_config["mfrc_baudrate"],
+                    mfrc_pin_rst=dpm_config["mfrc_pin_rst"],
+                    mfrc_pin_mode=GPIO.BCM,
+                    mfrc_lock=mfrc_lock,
+                    rfid_address=dev["dpm_address"],
+                )
             )
-        )
 
     mppt_config = config["mppt"]
     ve_device = VedirectManager(

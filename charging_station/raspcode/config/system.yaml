@@ -55,10 +55,10 @@ adapter:
   # Kleiner Pilot-Strom (in Ampere) beim Andocken (RESERVED) und Abdocken (COMPLETE)
   pilot_current_a: 0.1
 
-  # SPI & RFID Konfiguration (BCM-Nummerierung: Pin 37 am Header = GPIO 26)
+  # SPI & RFID Konfiguration (BCM-Nummerierung lt. PIHAT-Schaltplan: Pin 32 = GPIO 12 ist RST; Pin 37 = GPIO 26 ist SPI1 CE0)
   mfrc_spi_bus: 1
   mfrc_baudrate: 100000
-  mfrc_pin_rst: 26
+  mfrc_pin_rst: 12
 
   # Einzelne Adapter-Instanzen
   devices:
