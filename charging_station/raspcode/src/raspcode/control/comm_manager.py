@@ -1,435 +1,649 @@
-"""Communication of the charging station with the rovers over MQTT (WIFI_diagram.md).
+"""Session Bridge & Protocol Coordinator connecting CommInterfaces to EnergyManager & AdapterManagers.
 
-CommManager is meant to be used inside a bigger program. It manages everything that has to do
-with the communication: the connection to the MQTT broker (Mosquitto on this machine, it
-reconnects by itself), decoding and encoding of the binary messages (drivers/comm_protocol.py),
-answering, repeated deliveries and the status for the external PC. What the station *does* with
-a message is decided by the class that owns the CommManager. It passes four callbacks:
-
-    message of the rover          callback                                      returns
-    Lade-Anfrage                  on_charge_request(rover_id, voltage, current) AdapterAssignment | Rejection
-    Angedockt                     on_connected(rover_id, slot_id)               None | Rejection
-    Ladevorgang beendet           on_complete(rover_id, slot_id)                None | Rejection
-    Bestätigung, dass er weg ist  on_undocked(rover_id, slot_id)                None | Rejection
-    Abbruch des Ladevorgangs      on_cancel(rover_id, slot_id)                  None | Rejection
-
-The callbacks may be coroutines (preferred) or plain functions. The CommManager calls them one
-at a time, in the order the messages arrive, and sends what they return as the answer:
-
-    class AdapterManager:
-        def __init__(self, cfg):
-            self.comm = CommManager(CommConfig(**cfg["comm"]),
-                                    on_charge_request=self.charge_request,
-                                    on_connected=self.connected,
-                                    on_complete=self.complete,
-                                    on_cancel=self.cancel,
-                                    on_undocked=self.undocked)
-
-        async def charge_request(self, rover_id, voltage, current):
-            slot = self.find_free_slot(voltage, current)
-            if slot is None:
-                return Rejection("no free slot", retry_after_s=30.0)          # "Keine Kapazität frei"
-            self.comm.set_slot_status(slot.id, "reserved", rover_id)
-            return AdapterAssignment(slot.id, slot.aruco_id, (0.0, 0.0, 0.35))  # slot, ArUco id, translation
-
-    await adapter_manager.comm.start()      # ... and at the end:   await adapter_manager.comm.stop()
-
-What a callback returns / raises:
-  * the result described above: the rover gets "Bestätigung" / "ACK" (status OK);
-  * Rejection(reason, retry_after_s): the two refusals of the diagram, "Keine Kapazität frei"
-    (answer to the charge request) and "Connection nicht vorhanden" (answer to "Angedockt");
-  * raise RequestError("text"): the request cannot be handled (unknown slot or session, wrong
-    order, hardware problem). The rover gets status ERROR with the text;
-  * any other exception is logged with its traceback, the rover gets ERROR "internal error".
-A callback that needs longer than handler_timeout_s is given up (ERROR "did not answer in time")
-so that one stuck callback cannot block the whole communication; it is cancelled, so it should
-not leave half done work behind when it gets a CancelledError. The rover waits only
-response_timeout_s (default 5 s) for an answer, so keep callbacks well below that.
-
-voltage [V] and current [A] are the floats of the rover; 0 means "not specified". Values that are
-negative, NaN or infinite are answered with ERROR without calling on_charge_request.
-
-Status for the external PC (plain text, retained, see comm_protocol.py): set_slot_status() and
-set_last_event() may be called at any time, also from other threads, also while the broker is
-not reachable: the manager sends what changed and sends everything again after a reconnect.
-Call set_slot_status() once for every slot at startup, otherwise there is no topic for it yet.
+Coordinates the 4-phase low-current docking/undocking protocol across WiFi and NFC:
+  1. ``on_charge_request``      -> Checks station state & power budget, sets adapter to PILOT mode
+                                   (target voltage + ``pilot_current_a`` from system.yaml), marks slot RESERVED.
+  2. ``rover_docking_complete`` -> Verifies physical contact via ``adapter.check_rover_connected()``;
+                                   if connected, calls ``adapter.start_charging()`` (EnergyManager ramps current)
+                                   and marks slot CHARGING.
+  3. ``initiate_charge_complete`` -> Drops adapter back to PILOT mode (``pilot_current_a``) for arc-free
+                                   undocking, notifies attached interfaces, and marks slot COMPLETE.
+  4. ``rover_undocking_complete`` -> Calls ``adapter.stop_and_release()`` (0 V / 0 A, IDLE) and frees slot
+                                   back to UNDOCKED.
 """
+
 from __future__ import annotations
 
-import asyncio
-import contextlib
-import inspect
 import logging
 import math
-from dataclasses import dataclass, field
-from typing import Any, Awaitable, Callable, List, Optional, Union
+import time
+from dataclasses import dataclass, field, fields
+from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
-import aiomqtt
+from raspcode.control.adapter_manager import (
+    AdapterError,
+    AdapterManager,
+    AdapterState as HardwareAdapterState,
+    RequestedValues,
+    TagDataError,
+)
+from raspcode.control.energy_manager import EnergyManager, allocate_max_min, allocate_proportional
+from raspcode.core.system_state import State
+from raspcode.drivers.comm_interface import CommInterface, ProtocolHandler, SlotPhase
+from raspcode.drivers.comm_protocol import DEFAULT_PORT, HEARTBEAT_INTERVAL_S, HEARTBEAT_TIMEOUT_S
+from raspcode.drivers.nfc_interface import NfcInterface
+from raspcode.drivers.wifi_interface import WifiInterface
 
-from ..drivers import station_protocol as proto
+logger = logging.getLogger(__name__)
 
-log = logging.getLogger(__name__)
+_REJECT_BY_STATE: Dict[State, Tuple[str, Optional[float]]] = {
+    State.BOOT: ("station_booting", 10.0),
+    State.FAULT: ("station_fault", None),
+    State.DEBUG: ("station_debug", None),
+    State.LOW_BATTERY: ("low_battery", None),
+    State.LOW_SOLAR_IDLE: ("low_solar", None),
+    State.LOW_SOLAR_CHARGING: ("low_solar", None),
+}
 
-__all__ = ["CommConfig", "CommManager", "AdapterAssignment", "Rejection", "RequestError"]
+_STOP_BY_STATE: Dict[State, str] = {
+    State.FAULT: "station_fault",
+    State.DEBUG: "station_debug",
+}
 
 
-# ---------------------------------------------------------------------- what is passed around
-
+# --------------------------------------------------------------------------
+# Configuration (section ``comm:`` in system.yaml)
+# --------------------------------------------------------------------------
 @dataclass
 class CommConfig:
-    """Settings; with a yaml section of the same names:  CommConfig(**config["comm"])"""
-    host: str = "127.0.0.1"          # MQTT broker (Mosquitto), normally on this machine
-    port: int = 1883
-    username: str = ""               # empty = anonymous
-    password: str = ""
-    prefix: str = "charging"         # topic prefix, the rover has the same (parameter topic_prefix)
-    keepalive_s: int = 10            # a dead Wi-Fi link is noticed after about 1.5 x this
-    client_id: str = "charging_station"
-    handler_timeout_s: float = 4.0   # a callback may take this long; 0 = no limit
+    enabled: bool = True
+    host: str = "0.0.0.0"
+    port: int = DEFAULT_PORT
+    heartbeat_interval_s: float = HEARTBEAT_INTERVAL_S
+    heartbeat_timeout_s: float = HEARTBEAT_TIMEOUT_S
+    request_timeout_s: float = 10.0
+    reservation_timeout_s: float = 300.0
+    stop_ack_timeout_s: float = 5.0
+    reject_retry_after_s: float = 30.0
+    check_interval_s: float = 0.5
+    min_charge_power_w: float = 20.0
+    start_timeout_s: float = 300.0
+    nfc_fallback: bool = True
+    nfc_poll_interval_s: float = 0.5
+    nfc_docking_interval_s: float = 20.0
+    nfc_undock_interval_s: float = 20.0
+    default_cutoff_a: Optional[float] = None
+
+    @classmethod
+    def from_dict(cls, data: Optional[Mapping[str, Any]]) -> "CommConfig":
+        data = dict(data or {})
+        allowed = {f.name for f in fields(cls)}
+        unknown = sorted(set(data) - allowed)
+        if unknown:
+            raise ValueError(f"unknown key(s) in 'comm' section: {unknown}; allowed: {sorted(allowed)}")
+        cfg = cls(**data)
+        cfg.validate()
+        return cfg
+
+    def validate(self) -> None:
+        for name in ("enabled", "nfc_fallback"):
+            if not isinstance(getattr(self, name), bool):
+                raise ValueError(f"comm.{name} must be true/false, got {getattr(self, name)!r}")
+        if not isinstance(self.host, str) or not self.host:
+            raise ValueError(f"comm.host must be a non-empty string, got {self.host!r}")
+        if isinstance(self.port, bool) or not isinstance(self.port, int) or not 0 <= self.port <= 65535:
+            raise ValueError(f"comm.port must be an integer in 0..65535, got {self.port!r}")
+        for name in (
+            "heartbeat_interval_s",
+            "heartbeat_timeout_s",
+            "request_timeout_s",
+            "reservation_timeout_s",
+            "stop_ack_timeout_s",
+            "reject_retry_after_s",
+            "check_interval_s",
+            "min_charge_power_w",
+            "start_timeout_s",
+            "nfc_poll_interval_s",
+            "nfc_docking_interval_s",
+            "nfc_undock_interval_s",
+        ):
+            value = getattr(self, name)
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or not math.isfinite(value)
+                or value <= 0
+            ):
+                raise ValueError(f"comm.{name} must be a positive number, got {value!r}")
+        if self.default_cutoff_a is not None:
+            value = self.default_cutoff_a
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or not math.isfinite(value)
+                or value < 0
+            ):
+                raise ValueError(f"comm.default_cutoff_a must be null or a number >= 0, got {value!r}")
+        if self.heartbeat_timeout_s <= self.heartbeat_interval_s:
+            raise ValueError("comm.heartbeat_timeout_s must be larger than comm.heartbeat_interval_s")
 
 
+# --------------------------------------------------------------------------
+# Active Session Record
+# --------------------------------------------------------------------------
 @dataclass
-class AdapterAssignment:
-    """The answer to a charge request: "Bestätigung, Slot-Zuweisung, Dict(ArUco ID, Transformation
-    zum Charging Adapter)"."""
+class ActiveSession:
+    rover_id: str
     slot_id: int
-    aruco_ids: list[int] = field(default_factory=list)
-    adapter_transforms: list[tuple] = field(default_factory=list)          # x, y, z, qx, qy, qz, qw [m] to the charging adapter
-   
-
-    def __post_init__(self):
-        self.slot_id = int(self.slot_id)
-        self.aruco_ids = [int(aid) for aid in self.aruco_ids]
-        self.adapter_transforms = [tuple(float(v) for v in t) for t in self.adapter_transforms]
-
-        n = len(self.aruco_ids)
-        if n == 0:
-            raise ValueError("aruco_id must not be empty")
-        if len(self.adapter_transforms) != n:
-            raise ValueError("adapter_transforms must have the same length as aruco_id")
-        
-        for t in self.adapter_transforms:
-            if len(t) != 7 or not all(math.isfinite(v) for v in t):
-                raise ValueError("each transform needs 7 finite numbers (x, y, z, qx, qy, qz, qw)")
-
-@dataclass
-class Rejection:
-    """A refusal as in the diagram. retry_after_s is a hint for the rover how long to wait."""
-    reason: str
-    retry_after_s: float = 0.0
+    adapter: AdapterManager
+    values: RequestedValues
+    state: SlotPhase = SlotPhase.RESERVED
+    last_heartbeat: float = field(default_factory=time.monotonic)
+    interfaces: Dict[str, CommInterface] = field(default_factory=dict)
 
 
-class RequestError(Exception):
-    """Raised by a callback: the request cannot be handled. The text goes to the rover."""
+# --------------------------------------------------------------------------
+# CommManager
+# --------------------------------------------------------------------------
+class CommManager(ProtocolHandler):
+    def __init__(
+        self,
+        energy: EnergyManager,
+        config: Optional[CommConfig] = None,
+        get_state: Optional[Callable[[], State]] = None,
+        interfaces: Optional[List[CommInterface]] = None,
+    ) -> None:
+        self.energy = energy
+        self.cfg = config or CommConfig()
+        self._get_state = get_state or (lambda: State.IDLE)
 
-    def __init__(self, reason: str):
-        super().__init__(reason)
-        self.reason = reason
-
-
-ChargeResult = Union[AdapterAssignment, Rejection]
-SlotResult = Optional[Rejection]
-OnChargeRequest = Callable[[str, float, float], Union[ChargeResult, Awaitable[ChargeResult]]]
-OnSlotMessage = Callable[[str, int], Union[SlotResult, Awaitable[SlotResult]]]
-
-
-# ---------------------------------------------------------------------- the manager
-
-class CommManager:
-    def __init__(self, config: CommConfig, on_charge_request: OnChargeRequest,
-                 on_connected: OnSlotMessage, on_complete: OnSlotMessage, on_undocked: OnSlotMessage, on_cancel: OnSlotMessage):
-        if not config.prefix or any(c in config.prefix for c in "+#"):
-            raise ValueError("prefix %r cannot be used as an MQTT topic prefix" % (config.prefix,))
-        self._cfg = config
-
-        # The owner's code for every message of the rover.
-        self._callbacks = {
-            proto.CHARGE_REQUEST: on_charge_request,
-            proto.CONNECTED: on_connected,
-            proto.COMPLETE: on_complete,
-            proto.UNDOCKED: on_undocked,
-            proto.CANCEL: on_cancel,
+        self.adapters: Dict[int, AdapterManager] = {a.dpm_address: a for a in energy.adapters}
+        self.adapter_states: Dict[int, SlotPhase] = {
+            a.dpm_address: SlotPhase.UNDOCKED for a in energy.adapters
         }
-        for kind, callback in self._callbacks.items():
-            if not callable(callback):
-                raise TypeError("the callback for %s is not callable" % proto.KIND_NAMES[kind])
+        self.by_rover: Dict[str, ActiveSession] = {}
+        self.by_slot: Dict[int, ActiveSession] = {}
 
-        # What the manager does for which message (one handler per message).
-        self._handlers = {
-            proto.CHARGE_REQUEST: self._handle_charge_request,   # "Lade-Anfrage"
-            proto.CONNECTED: self._handle_connected,             # "Angedockt"
-            proto.COMPLETE: self._handle_complete,               # "Ladevorgang beendet"
-            proto.UNDOCKED: self._handle_undocked,               # "Bestätigung, dass er weg ist"
-            proto.CANCEL: self._handle_cancel,                   # "Ladevorgang abgebrochen"
-        }
+        if interfaces is not None:
+            self.interfaces = list(interfaces)
+        else:
+            self.interfaces = [
+                WifiInterface(
+                    host=self.cfg.host,
+                    port=self.cfg.port,
+                    default_cutoff_a=self.cfg.default_cutoff_a,
+                )
+            ]
+            if self.cfg.nfc_fallback and getattr(energy, "rfid_readers", None):
+                self.interfaces.append(
+                    NfcInterface(
+                        readers=energy.rfid_readers,
+                        poll_interval_s=self.cfg.nfc_poll_interval_s,
+                        docking_interval_s=self.cfg.nfc_docking_interval_s,
+                        undock_interval_s=self.cfg.nfc_undock_interval_s,
+                    )
+                )
 
-        self._client = None             # the aiomqtt client while connected
-        self._tasks = []
-        self._loop = None               # the event loop of start()
-        self._answers = {}              # rover_id -> (request_id, kind, answer payload) of its last request
-        self._status = {}               # topic -> text for the external PC (what should be on the broker)
-        self._published = {}            # topic -> text that is on the broker right now
-        self._status_changed = asyncio.Event()
+        for iface in self.interfaces:
+            iface.set_adapter_states(self.adapter_states)
 
-    @property
-    def connected(self) -> bool:
-        """True while there is a connection to the broker."""
-        return self._client is not None
-
-    # ------------------------------------------------------------------ start / stop
+    # ------------------------------------------------------------------ Lifecycle & Gate
 
     async def start(self) -> None:
-        """Starts the communication in the background (call it from the running event loop).
-        A broker that is not reachable yet is no error: the manager keeps trying."""
-        if self._tasks:
-            return
-        self._loop = asyncio.get_running_loop()
-        self._tasks = [self._loop.create_task(self._run(), name="comm_manager.mqtt"),
-                       #,self._loop.create_task(self._status_loop(), name="comm_manager.status")
-                       ]
-        for task in self._tasks: 
-            task.add_done_callback(self._task_done)
+        """Install fail-closed power gate on EnergyManager and start all CommInterfaces."""
+        logger.info(
+            "Starting CommManager (interfaces=%s, slots=%s)",
+            [iface.name for iface in self.interfaces],
+            list(self.adapters.keys()),
+        )
+        self.energy.adapter_gate = self.adapter_gate
+        for iface in self.interfaces:
+            await iface.start(handler=self)
+        logger.info("CommManager started successfully.")
 
     async def stop(self) -> None:
-        """Stops the communication; the external PC sees "offline"."""
-        tasks, self._tasks = self._tasks, []
-        for task in tasks:
-            task.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
+        """Stop all CommInterfaces and release any active adapter outputs."""
+        logger.info("Stopping CommManager (%d active session(s))...", len(self.by_slot))
+        for iface in self.interfaces:
+            await iface.stop()
+        for session in list(self.by_slot.values()):
+            await self._abort_session(session, reason="station_shutdown")
+        logger.info("CommManager stopped.")
 
-    @staticmethod
-    def _task_done(task) -> None:
-        if not task.cancelled() and task.exception() is not None:
-            log.error("the communication task %s ended with an error", task.get_name(),
-                      exc_info=task.exception())
+    def adapter_gate(self, adapter: AdapterManager) -> bool:
+        """Allow an adapter to output power only while it belongs to an active session."""
+        session = self.by_slot.get(adapter.dpm_address)
+        return session is not None and session.state in (
+            SlotPhase.RESERVED,
+            SlotPhase.CHARGING,
+            SlotPhase.COMPLETE,
+        )
 
-    # ------------------------------------------------------------------ connection
+    # ------------------------------------------------------------------ Periodic Supervision
 
-    async def _run(self) -> None:
-        cfg = self._cfg
-        delay = 1.0
-        while True:
-            try:
-                async with self._new_client() as client:
-                    try:
-                        await client.subscribe(proto.request_topic_filter(cfg.prefix), qos=1)
-                        self._client = client
-                        delay = 1.0
-                        log.info("connected to the MQTT broker %s:%d", cfg.host, cfg.port)
-                        #await self._publish(proto.online_topic(cfg.prefix), "online", retain=True)
-                        #await self._publish_status(force=True)   # the broker may have lost its retained messages
-                        async for message in client.messages:
-                            topic = message.topic
-                            topic = str(getattr(topic, "value", topic))
-                            payload = message.payload
-                            payload = bytes(payload) if isinstance(payload, (bytes, bytearray)) \
-                                else str(payload if payload is not None else "").encode("utf-8")
-                            try:
-                                await self._on_message(topic, payload)
-                            except Exception:   # a bug must not break the connection
-                                log.exception("error while handling a message on %s", topic)
-                    except asyncio.CancelledError:
-                        await self._say_goodbye(client)
-                        raise
-                    finally:
-                        self._client = None
-            except aiomqtt.MqttError as e:
-                log.warning("no connection to the MQTT broker (%s), trying again in %g s", e, delay)
-            await asyncio.sleep(delay)
-            delay = min(delay * 2, 10.0)
+    async def step(self) -> None:
+        """Called every control tick by StateMachine to sync hardware events back to sessions."""
+        station_state = self._get_state()
+        stop_reason = _STOP_BY_STATE.get(station_state)
 
-    def _new_client(self):
-        cfg = self._cfg
-        # If the program dies, the broker publishes "offline" for the external PC.
-        will = aiomqtt.Will(proto.online_topic(cfg.prefix), "offline", qos=1, retain=True)
-        return aiomqtt.Client(cfg.host, cfg.port, username=cfg.username or None,
-                              password=cfg.password or None, identifier=cfg.client_id or None,
-                              keepalive=cfg.keepalive_s, will=will)
+        for session in list(self.by_slot.values()):
+            adp = session.adapter
+            if stop_reason is not None:
+                if session.state == SlotPhase.CHARGING:
+                    # Rover is physically docked: drop to PILOT mode (COMPLETE) instead of hard-cutting 0 V
+                    logger.warning(
+                        "Station state %s during active charge on slot %d (rover %s) -> throttling to PILOT",
+                        station_state.name,
+                        session.slot_id,
+                        session.rover_id,
+                    )
+                    first_iface = next(iter(session.interfaces.values()), None)
+                    if first_iface is not None:
+                        await self.initiate_charge_complete(
+                            interface=first_iface,
+                            rover_id=session.rover_id,
+                            slot_id=session.slot_id,
+                            reason=stop_reason,
+                        )
+                elif session.state == SlotPhase.RESERVED:
+                    # Not docked yet: safe to shut port off and free slot immediately
+                    await self._abort_session(session, reason=stop_reason)
+                continue
 
-    async def _say_goodbye(self, client) -> None:
-        # A clean disconnect does not trigger the last will, so say "offline" ourselves.
+            if adp.state is HardwareAdapterState.ERROR:
+                await self._abort_session(session, reason="adapter_fault")
+                continue
+
+    async def _abort_session(self, session: ActiveSession, reason: str) -> None:
+        logger.warning("Aborting session for rover %s on slot %d: %s", session.rover_id, session.slot_id, reason)
         try:
-            await asyncio.wait_for(client.publish(proto.online_topic(self._cfg.prefix), "offline",
-                                                  qos=1, retain=True), 2.0)
-        except (aiomqtt.MqttError, asyncio.TimeoutError):
-            pass   # not reachable: the broker publishes the last will itself
+            await session.adapter.stop_and_release()
+        except Exception:
+            logger.critical("Failed to stop adapter %s during abort", session.adapter.name, exc_info=True)
+        for iface in list(session.interfaces.values()):
+            await iface.throttle_power_undocking(session.rover_id, reason=reason)
+        self.adapter_states[session.slot_id] = SlotPhase.UNDOCKED
+        self.by_rover.pop(session.rover_id, None)
+        self.by_slot.pop(session.slot_id, None)
 
-    async def _publish(self, topic, payload, retain=False) -> bool:
-        """True if the broker has the message; False if there is no connection or sending failed.
-        Nothing is queued."""
-        client = self._client
-        if client is None:
+    # ------------------------------------------------------------------ Helpers
+
+    def _find_session(
+        self, rover_id: Optional[str] = None, slot_id: Optional[int] = None
+    ) -> Optional[ActiveSession]:
+        if rover_id is not None and str(rover_id) != "":
+            session = self.by_rover.get(str(rover_id))
+            if session is not None:
+                return session
+        if slot_id is not None:
+            return self.by_slot.get(slot_id)
+        return None
+
+    def _pick_free_slot(self, values: RequestedValues) -> Optional[int]:
+        free = [
+            a
+            for addr, a in self.adapters.items()
+            if self.adapter_states.get(addr) == SlotPhase.UNDOCKED
+            and addr not in self.by_slot
+            and a.state is HardwareAdapterState.IDLE
+            and values.voltage_v <= a.dpm_max_voltage
+            and values.current_a <= a.dpm_max_current
+        ]
+        if not free:
+            return None
+        best = min(free, key=lambda a: (a.dpm_max_voltage, a.dpm_address))
+        return best.dpm_address
+
+    def _check_power(self, demand_w: float) -> Optional[str]:
+        """Verify that available MPPT/PSU watts can serve an additional rover."""
+        limit = self.energy.power_limit_reached()
+        if limit is None:
+            return None
+        existing = [s.values.power_w for s in self.by_slot.values()]
+        allocator = (
+            allocate_proportional
+            if self.energy.allocation_policies == "proportional"
+            else allocate_max_min
+        )
+        allocation = allocator(existing + [demand_w], max(0.0, limit))
+        share = allocation[-1]
+        needed = min(self.cfg.min_charge_power_w, demand_w)
+        if share + 1e-9 < needed:
+            return "insufficient_power"
+        return None
+
+    # ------------------------------------------------------------------
+    # Phase 1: CHARGE_REQUEST (from WiFi OR NFC) -> Pilot Current ON
+    # ------------------------------------------------------------------
+    async def on_charge_request(
+        self,
+        interface: CommInterface,
+        rover_id: str,
+        values: RequestedValues,
+        slot_id: Optional[int] = None,
+    ) -> bool:
+        rover_id = str(rover_id)
+        logger.info(
+            "[%s] Charge request from rover %s (V=%.2f V, I=%.2f A, P=%.1f W, slot_hint=%s)",
+            interface.name,
+            rover_id,
+            values.voltage_v,
+            values.current_a,
+            values.power_w,
+            slot_id,
+        )
+        existing = self._find_session(rover_id=rover_id, slot_id=slot_id)
+
+        if existing is not None:
+            # SCENARIO 4: Started with NFC -> Switched to WiFi!
+            if interface.name == "wifi":
+                logger.info(
+                    "[wifi] Attaching WiFi interface to existing session for rover %s on slot %d (phase=%s)",
+                    existing.rover_id,
+                    existing.slot_id,
+                    existing.state.value,
+                )
+                existing.interfaces["wifi"] = interface
+                await interface.send_allocation(
+                    rover_id=existing.rover_id,
+                    slot_id=existing.slot_id,
+                    success=True,
+                )
+                return True
+
+            # SCENARIO 3: Started with WiFi (already CHARGING) -> NFC tag tapped to initiate undock/stop!
+            if interface.name == "nfc" and existing.state == SlotPhase.CHARGING:
+                logger.warning(
+                    "[nfc] NFC stop/kill triggered on active session for rover %s on slot %d",
+                    existing.rover_id,
+                    existing.slot_id,
+                )
+                return await self.initiate_charge_complete(
+                    interface=interface,
+                    rover_id=existing.rover_id,
+                    slot_id=existing.slot_id,
+                    reason="killed_via_nfc",
+                )
+
+        # Check overall station state (BOOT, FAULT, LOW_BATTERY, ...)
+        station_state = self._get_state()
+        if station_state in _REJECT_BY_STATE:
+            reason, retry = _REJECT_BY_STATE[station_state]
+            logger.info(
+                "[%s] Rejecting request from rover %s: station in state %s (%s)",
+                interface.name,
+                rover_id,
+                station_state.name,
+                reason,
+            )
+            await interface.send_allocation(
+                rover_id=rover_id,
+                slot_id=slot_id if slot_id is not None else -1,
+                success=False,
+                reason=reason,
+                retry_after_s=retry or self.cfg.reject_retry_after_s,
+            )
             return False
+
+        # Pick or verify target slot
+        target_slot = slot_id if slot_id is not None else self._pick_free_slot(values)
+        if (
+            target_slot is None
+            or target_slot not in self.adapters
+            or self.adapter_states.get(target_slot) != SlotPhase.UNDOCKED
+            or self.adapters[target_slot].state is not HardwareAdapterState.IDLE
+        ):
+            logger.info(
+                "[%s] Rejecting request from rover %s: no free fitting slot available (slot_hint=%s)",
+                interface.name,
+                rover_id,
+                slot_id,
+            )
+            await interface.send_allocation(
+                rover_id=rover_id,
+                slot_id=target_slot if target_slot is not None else -1,
+                success=False,
+                reason="no_free_slot",
+                retry_after_s=self.cfg.reject_retry_after_s,
+            )
+            return False
+
+        adapter = self.adapters[target_slot]
         try:
-            await client.publish(topic, payload, qos=1, retain=retain, timeout=5.0)
-        except (aiomqtt.MqttError, asyncio.TimeoutError) as e:
-            log.warning("could not send to %s: %s", topic, e)
+            values.validate(adapter.dpm_max_voltage, adapter.dpm_max_current)
+        except (ValueError, TagDataError) as exc:
+            logger.info("[%s] Charge request from %s invalid for %s: %s", interface.name, rover_id, adapter.name, exc)
+            await interface.send_allocation(
+                rover_id=rover_id,
+                slot_id=target_slot,
+                success=False,
+                reason="invalid_target_values",
+                retry_after_s=self.cfg.reject_retry_after_s,
+            )
             return False
+
+        # Check power budget
+        power_reject = self._check_power(values.power_w)
+        if power_reject is not None:
+            logger.info(
+                "[%s] Rejecting request from rover %s: %s (demand=%.1f W)",
+                interface.name,
+                rover_id,
+                power_reject,
+                values.power_w,
+            )
+            await interface.send_allocation(
+                rover_id=rover_id,
+                slot_id=target_slot,
+                success=False,
+                reason=power_reject,
+                retry_after_s=self.cfg.reject_retry_after_s,
+            )
+            return False
+
+        session = ActiveSession(
+            rover_id=rover_id,
+            slot_id=target_slot,
+            adapter=adapter,
+            values=values,
+            state=SlotPhase.RESERVED,
+            interfaces={interface.name: interface},
+        )
+        self.by_rover[rover_id] = session
+        self.by_slot[target_slot] = session
+        self.adapter_states[target_slot] = SlotPhase.RESERVED
+
+        # Set target voltage and pilot_current_a (from system.yaml) on the DPM86xx
+        try:
+            await adapter.set_pilot_mode(values, source=interface.name)
+        except (AdapterError, Exception) as exc:
+            logger.error("Failed to enable pilot mode on %s: %s", adapter.name, exc, exc_info=True)
+            self.adapter_states[target_slot] = SlotPhase.UNDOCKED
+            self.by_rover.pop(rover_id, None)
+            self.by_slot.pop(target_slot, None)
+            await interface.send_allocation(
+                rover_id=rover_id,
+                slot_id=target_slot,
+                success=False,
+                reason="adapter_fault",
+                retry_after_s=self.cfg.reject_retry_after_s,
+            )
+            return False
+
+        logger.info(
+            "[%s] Slot %d RESERVED for rover %s (pilot %.2f V / %.3f A)",
+            interface.name,
+            target_slot,
+            rover_id,
+            values.voltage_v,
+            adapter.pilot_current_a,
+        )
+        await interface.send_allocation(
+            rover_id=rover_id,
+            slot_id=target_slot,
+            success=True,
+        )
         return True
 
-    # ------------------------------------------------------------------ messages of the rovers
+    # ------------------------------------------------------------------
+    # Phase 2: Docking Complete -> Check Contact & Ramp Up Current
+    # ------------------------------------------------------------------
+    async def rover_docking_complete(
+        self,
+        interface: CommInterface,
+        rover_id: Optional[str] = None,
+        slot_id: Optional[int] = None,
+    ) -> bool:
+        session = self._find_session(rover_id=rover_id, slot_id=slot_id)
+        if session is None:
+            logger.warning(
+                "[%s] Docking complete ignored: no active session (rover_id=%s, slot_id=%s)",
+                interface.name,
+                rover_id,
+                slot_id,
+            )
+            return False
 
-    async def _on_message(self, topic: str, payload: bytes) -> None:
-        rover_id = proto.rover_id_from_request_topic(self._cfg.prefix, topic)
-        if rover_id is None:
-            return
+        session.interfaces[interface.name] = interface
+        session.last_heartbeat = time.monotonic()
+
+        # Already charging (e.g. periodic WiFi heartbeat while charging) -> confirm OK
+        if session.state == SlotPhase.CHARGING:
+            logger.debug(
+                "[%s] Heartbeat OK for rover %s on slot %d (adapter=%s)",
+                interface.name,
+                session.rover_id,
+                session.slot_id,
+                session.adapter.state.name,
+            )
+            await interface.successful_connection(
+                rover_id=session.rover_id,
+                slot_id=session.slot_id,
+                success=True,
+                extra={"adapter_state": session.adapter.state.name},
+            )
+            return True
+
+        # Check physical electrical contact using pilot current telemetry
+        connection_ok = await session.adapter.check_rover_connected()
+        if not connection_ok:
+            logger.info(
+                "[%s] Docking check on %s (rover %s): no electrical contact detected yet",
+                interface.name,
+                session.adapter.name,
+                session.rover_id,
+            )
+            await interface.successful_connection(
+                rover_id=session.rover_id,
+                slot_id=session.slot_id,
+                success=False,
+            )
+            return False
+
+        # Contact confirmed -> transition adapter to REQUESTING so EnergyManager ramps up current
         try:
-            request = proto.decode_request(payload)
-        except proto.ProtocolError as e:
-            if e.request_id is None:
-                log.warning("ignored a request of %s: %s", rover_id, e)   # nobody to answer
-                return
-            log.warning("invalid request of %s: %s", rover_id, e)
-            await self._send(rover_id, self._encode(proto.Response(
-                e.request_id, e.kind, proto.ERROR, reason=str(e))))
-            return
+            await session.adapter.start_charging(source=interface.name)
+        except Exception as exc:
+            logger.error("Failed to start full charging on %s: %s", session.adapter.name, exc, exc_info=True)
+            await self._abort_session(session, reason="port_enable_failed")
+            return False
 
-        # MQTT QoS 1 can deliver a message twice. Then the answer is sent again, the callback
-        # is not called a second time.
-        last = self._answers.get(rover_id)
-        if last is not None and last[:2] == (request.request_id, request.kind):
-            log.info("%s: request %d delivered again, answering again", rover_id, request.request_id)
-            await self._send(rover_id, last[2])
-            return
+        session.state = SlotPhase.CHARGING
+        self.adapter_states[session.slot_id] = SlotPhase.CHARGING
+        logger.info(
+            "[%s] Electrical contact confirmed on slot %d for rover %s -> CHARGING (target %.2f V / %.2f A)",
+            interface.name,
+            session.slot_id,
+            session.rover_id,
+            session.values.voltage_v,
+            session.values.current_a,
+        )
 
-        response = await self._handle(rover_id, request)
-        answer = self._encode(response)
-        self._remember(rover_id, request, answer)
-        log.info("%s: %s -> %s%s", rover_id, proto.KIND_NAMES[request.kind],
-                 proto.STATUS_NAMES[response.status],
-                 " (%s)" % response.reason if response.reason else "")
-        await self._send(rover_id, answer)
+        await interface.successful_connection(
+            rover_id=session.rover_id,
+            slot_id=session.slot_id,
+            success=True,
+            extra={"port": "activated"},
+        )
+        return True
 
-    async def _handle(self, rover_id: str, request: proto.Request) -> proto.Response:
+    # ------------------------------------------------------------------
+    # Phase 3: Initiate Charge Complete -> Throttle back to Pilot Current
+    # ------------------------------------------------------------------
+    async def initiate_charge_complete(
+        self,
+        interface: CommInterface,
+        rover_id: Optional[str] = None,
+        slot_id: Optional[int] = None,
+        reason: str = "complete",
+    ) -> bool:
+        session = self._find_session(rover_id=rover_id, slot_id=slot_id)
+        if session is None:
+            logger.warning(
+                "[%s] initiate_charge_complete ignored: no session (rover_id=%s, slot_id=%s)",
+                interface.name,
+                rover_id,
+                slot_id,
+            )
+            return False
+
+        logger.info(
+            "[%s] Charge complete initiated for rover %s on slot %d (reason=%s) -> throttling to PILOT",
+            interface.name,
+            session.rover_id,
+            session.slot_id,
+            reason,
+        )
+        session.interfaces[interface.name] = interface
+        session.state = SlotPhase.COMPLETE
+        self.adapter_states[session.slot_id] = SlotPhase.COMPLETE
+
+        # Throttle DPM86xx down to pilot_current_a (from system.yaml) for arc-free undocking
         try:
-            return await self._handlers[request.kind](rover_id, request)
-        except RequestError as e:
-            return self._error(request, e.reason)
-        except asyncio.TimeoutError:
-            log.error("%s: the callback for %s took longer than %g s", rover_id,
-                      proto.KIND_NAMES[request.kind], self._cfg.handler_timeout_s)
-            return self._error(request, "the station did not answer in time")
+            await session.adapter.set_pilot_mode(session.values, source=interface.name)
+        except Exception as exc:
+            logger.error("Failed to throttle %s to pilot mode; forcing off: %s", session.adapter.name, exc, exc_info=True)
+            await self._abort_session(session, reason="throttle_failed")
+            return False
+
+        for iface in list(session.interfaces.values()):
+            await iface.throttle_power_undocking(session.rover_id, reason=reason)
+
+        return True
+
+    # ------------------------------------------------------------------
+    # Phase 4: Rover Undocking Complete -> Port Off & End Session
+    # ------------------------------------------------------------------
+    async def rover_undocking_complete(
+        self,
+        interface: CommInterface,
+        rover_id: Optional[str] = None,
+        slot_id: Optional[int] = None,
+        reason: str = "stop",
+    ) -> bool:
+        session = self._find_session(rover_id=rover_id, slot_id=slot_id)
+        if session is None:
+            logger.debug(
+                "[%s] rover_undocking_complete ignored: no session (rover_id=%s, slot_id=%s)",
+                interface.name,
+                rover_id,
+                slot_id,
+            )
+            return False
+
+        try:
+            await session.adapter.stop_and_release()
         except Exception:
-            log.exception("%s: error in the callback for %s", rover_id, proto.KIND_NAMES[request.kind])
-            return self._error(request, "internal error of the station")
+            logger.critical("Failed to switch off %s after undocking!", session.adapter.name, exc_info=True)
 
-    async def _call(self, callback: Callable[..., Any], *args: Any) -> Any:
-        result = callback(*args)
-        if inspect.isawaitable(result):
-            result = await asyncio.wait_for(result, self._cfg.handler_timeout_s or None)
-        return result
-
-    # "Lade-Anfrage (Rover-ID, Spannung, Stromstärke)" -> Slot-Zuweisung, ArUco ID, Transformation / Ablehnung
-    async def _handle_charge_request(self, rover_id, request):
-        if not (proto.is_finite_non_negative(request.voltage) and proto.is_finite_non_negative(request.current)):
-            raise RequestError("voltage and current must be numbers >= 0")
-        result = await self._call(self._callbacks[request.kind], rover_id, request.voltage, request.current)
-        if isinstance(result, Rejection):
-            return self._rejected(request, result)
-        if isinstance(result, AdapterAssignment):
-            return proto.Response(request.request_id, request.kind, proto.OK,
-                                  slot_id=result.slot_id, aruco_ids=result.aruco_ids,
-                                  adapter_transforms=result.adapter_transforms)
-        raise TypeError("on_charge_request returned %r, expected AdapterAssignment or Rejection" % (result,))
-
-    # "Angedockt" -> Bestätigung / Reject
-    async def _handle_connected(self, rover_id, request):
-        return self._plain_answer(request, await self._call(self._callbacks[request.kind], rover_id, request.slot_id))
-
-    # "Ladevorgang beendet (Complete)"
-    async def _handle_complete(self, rover_id, request):
-        return self._plain_answer(request, await self._call(self._callbacks[request.kind], rover_id, request.slot_id))
-
-    # "Bestätigung, dass er weg ist" -> ACK
-    async def _handle_undocked(self, rover_id, request):
-        return self._plain_answer(request, await self._call(self._callbacks[request.kind], rover_id, request.slot_id))
-
-    async def _handle_cancel(self, rover_id, request):
-        return self._plain_answer(request, await self._call(self._callbacks[request.kind], rover_id, request.slot_id))
-
-    def _plain_answer(self, request, result):
-        if isinstance(result, Rejection):
-            return self._rejected(request, result)
-        if result is None or result is True:
-            return proto.Response(request.request_id, request.kind, proto.OK)
-        raise TypeError("the callback for %s returned %r, expected None or Rejection"
-                        % (proto.KIND_NAMES[request.kind], result))
-
-    @staticmethod
-    def _rejected(request, rejection):
-        return proto.Response(request.request_id, request.kind, proto.REJECTED,
-                              reason=rejection.reason, retry_after_s=rejection.retry_after_s)
-
-    @staticmethod
-    def _error(request, reason):
-        return proto.Response(request.request_id, request.kind, proto.ERROR, reason=reason)
-
-    @staticmethod
-    def _encode(response: proto.Response) -> bytes:
-        try:
-            return proto.encode_response(response)
-        except (ValueError, TypeError) as e:
-            log.error("cannot encode the answer %r: %s", response, e)
-            return proto.encode_response(proto.Response(
-                response.request_id, response.kind, proto.ERROR, reason="internal error of the station"))
-
-    def _remember(self, rover_id, request, answer) -> None:
-        self._answers.pop(rover_id, None)
-        self._answers[rover_id] = (request.request_id, request.kind, answer)
-        if len(self._answers) > 1000:                       # rover ids come from the topic: keep it bounded
-            del self._answers[next(iter(self._answers))]
-
-    async def _send(self, rover_id: str, answer: bytes) -> None:
-        if not await self._publish(proto.response_topic(self._cfg.prefix, rover_id), answer):
-            log.warning("the answer to %s could not be sent, the rover will ask again", rover_id)
-
-    # ------------------------------------------------------------------ status for the external PC
-
-    
-    #def set_slot_status(self, slot_id: int, state: str, rover_id: Optional[str] = None) -> None:
-    #    """State of a slot ("free", "reserved", "charging", "completed", or your own word) and the
-    #    rover that uses it (None = nobody). Published as plain text, retained."""
-    #    prefix = self._cfg.prefix
-    #    self._status[proto.slot_state_topic(prefix, slot_id)] = str(state)
-    #    self._status[proto.slot_rover_topic(prefix, slot_id)] = rover_id or "none"
-    #    self._notify_status()
-#
-    #def set_last_event(self, text: str) -> None:
-    #    """The last thing that happened, as text for the external PC."""
-    #    self._status[proto.last_event_topic(self._cfg.prefix)] = text or "none"
-    #    self._notify_status()
-#
-    #def _notify_status(self) -> None:
-    #    loop = self._loop
-    #    if loop is None:
-    #        return   # not started: start() publishes everything
-    #    try:
-    #        same_thread = asyncio.get_running_loop() is loop
-    #    except RuntimeError:
-    #        same_thread = False
-    #    if same_thread:
-    #        self._status_changed.set()
-    #    else:
-    #        loop.call_soon_threadsafe(self._status_changed.set)
-#
-    #async def _status_loop(self) -> None:
-    #    while True:
-    #        await self._status_changed.wait()
-    #        self._status_changed.clear()
-    #        if not await self._publish_status() and self.connected:
-    #            await asyncio.sleep(1.0)          # sending failed although connected: try again
-    #            self._status_changed.set()
-#
-    #async def _publish_status(self, force: bool = False) -> bool:
-    #    """Sends what changed (everything with force=True). False if something could not be sent."""
-    #    if force:
-    #        self._published.clear()
-    #    ok = True
-    #    for topic, text in list(self._status.items()):
-    #        if self._published.get(topic) != text:
-    #            if await self._publish(topic, text, retain=True):
-    #                self._published[topic] = text
-    #            else:
-    #                ok = False
-    #    return ok
-#
+        self.adapter_states[session.slot_id] = SlotPhase.UNDOCKED
+        self.by_rover.pop(session.rover_id, None)
+        self.by_slot.pop(session.slot_id, None)
+        logger.info(
+            "[%s] Undocking complete for rover %s on slot %d -> port OFF & slot UNDOCKED (%s)",
+            interface.name,
+            session.rover_id,
+            session.slot_id,
+            reason,
+        )
+        return True
