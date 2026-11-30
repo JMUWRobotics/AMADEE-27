@@ -58,6 +58,17 @@ class ProtocolHandler(ABC):
     ) -> bool:
         """Phase 4: Rover verifies undocking maneuver complete -> port off & end session."""
 
+    async def on_cancel(
+        self,
+        interface: "CommInterface",
+        rover_id: Optional[str] = None,
+        slot_id: Optional[int] = None,
+    ) -> bool:
+        """Cancel/abort a charging session or reservation."""
+        return await self.rover_undocking_complete(
+            interface, rover_id=rover_id, slot_id=slot_id, reason="cancel"
+        )
+
 
 class CommInterface(ABC):
     """Outbound contract (Charging Station -> Rover) implemented by WiFi and NFC."""

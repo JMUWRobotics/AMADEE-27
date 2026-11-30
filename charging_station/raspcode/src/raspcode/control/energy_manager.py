@@ -93,6 +93,8 @@ def load_system_config(
                 dpm_max_voltage=dev.get("dpm_max_voltage", dpm_config["dpm_max_voltage"]),
                 dpm_max_current=dev.get("dpm_max_current", dpm_config["dpm_max_current"]),
                 pilot_current_a=float(dev.get("pilot_current_a", pilot_current_a)),
+                aruco_ids=dev.get("aruco_ids"),
+                adapter_transforms=dev.get("adapter_transforms"),
                 dpm_lock=dpm_lock,
             )
         )

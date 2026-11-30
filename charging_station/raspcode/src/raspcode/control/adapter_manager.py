@@ -143,6 +143,8 @@ class AdapterManager:
         dpm_max_current: float,
         dpm_lock: asyncio.Lock,
         pilot_current_a: float = 0.1,
+        aruco_ids: Optional[Sequence[int]] = None,
+        adapter_transforms: Optional[Sequence[Sequence[float]]] = None,
         tolerance: float = 0.01,
         limit_margin: float = 0.05,
         max_setpoint_attempts: int = 3,
@@ -166,9 +168,26 @@ class AdapterManager:
         if max_setpoint_attempts < 1 or not math.isfinite(error_retry_s) or error_retry_s < 0:
             raise ValueError("invalid state-machine timing / retry parameter")
 
+        parsed_aruco_ids = [int(dpm_address)] if aruco_ids is None else [int(aid) for aid in aruco_ids]
+        if not parsed_aruco_ids:
+            raise ValueError("aruco_ids must not be empty")
+        if adapter_transforms is None:
+            parsed_transforms: list[tuple[float, ...]] = [
+                (0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0) for _ in parsed_aruco_ids
+            ]
+        else:
+            parsed_transforms = [tuple(float(v) for v in tf) for tf in adapter_transforms]
+        if len(parsed_transforms) != len(parsed_aruco_ids):
+            raise ValueError("adapter_transforms must have the same length as aruco_ids")
+        for tf in parsed_transforms:
+            if len(tf) != 7 or not all(math.isfinite(v) for v in tf):
+                raise ValueError("each adapter_transform needs 7 finite numbers (x, y, z, qx, qy, qz, qw)")
+
         self.dpm_max_voltage = dpm_max_voltage
         self.dpm_max_current = dpm_max_current
         self.pilot_current_a = float(pilot_current_a)
+        self.aruco_ids = parsed_aruco_ids
+        self.adapter_transforms = parsed_transforms
         self.stale_time = dpm_stale_time
         self.tolerance = tolerance
         self.limit_margin = limit_margin
