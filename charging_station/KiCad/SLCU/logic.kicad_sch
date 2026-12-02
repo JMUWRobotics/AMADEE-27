@@ -6,8 +6,8 @@
 	(paper "A3")
 	(title_block
 		(title "SLCU (Stack Light Control Unit)")
-		(date "2026-11-23")
-		(rev "4.1")
+		(date "2026-12-01")
+		(rev "4.2")
 		(company "JMU Würzburg")
 		(comment 1 "Nico Schubert")
 	)
@@ -1881,6 +1881,283 @@
 			)
 			(embedded_fonts no)
 		)
+		(symbol "PCM_Transistor_MOSFET_AKL:Si2307CDS"
+			(pin_names
+				(hide yes)
+			)
+			(exclude_from_sim no)
+			(in_bom yes)
+			(on_board yes)
+			(in_pos_files yes)
+			(duplicate_pin_numbers_are_jumpers no)
+			(property "Reference" "Q"
+				(at 5.08 1.27 0)
+				(show_name no)
+				(do_not_autoplace no)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+					(justify left)
+				)
+			)
+			(property "Value" "Si2307CDS"
+				(at 5.08 -1.27 0)
+				(show_name no)
+				(do_not_autoplace no)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+					(justify left)
+				)
+			)
+			(property "Footprint" "PCM_Package_TO_SOT_SMD_AKL:SOT-23"
+				(at 5.08 -2.54 0)
+				(show_name no)
+				(do_not_autoplace no)
+				(hide yes)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+				)
+			)
+			(property "Datasheet" "https://www.tme.eu/Document/479be6117a64744fd57fecc1e177109f/SI2307CDS-T1-GE3.pdf"
+				(at 0 0 0)
+				(show_name no)
+				(do_not_autoplace no)
+				(hide yes)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+				)
+			)
+			(property "Description" "SOT-23 P-MOSFET enchancement mode transistor, 30V, 3.5A, 1.8W, Alternate KiCAD Library"
+				(at 0 0 0)
+				(show_name no)
+				(do_not_autoplace no)
+				(hide yes)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+				)
+			)
+			(property "ki_keywords" "enchancement mosfet pmosfet p-mosfet pmos p-mos emos emosfet Si2307CDS"
+				(at 0 0 0)
+				(show_name no)
+				(do_not_autoplace no)
+				(hide yes)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+				)
+			)
+			(symbol "Si2307CDS_0_1"
+				(polyline
+					(pts
+						(xy 0.254 1.27) (xy -2.54 1.27)
+					)
+					(stroke
+						(width 0)
+						(type default)
+					)
+					(fill
+						(type none)
+					)
+				)
+				(polyline
+					(pts
+						(xy 0.254 -1.905) (xy 0.254 1.905)
+					)
+					(stroke
+						(width 0.254)
+						(type default)
+					)
+					(fill
+						(type none)
+					)
+				)
+				(polyline
+					(pts
+						(xy 0.762 1.778) (xy 2.54 1.778)
+					)
+					(stroke
+						(width 0)
+						(type default)
+					)
+					(fill
+						(type none)
+					)
+				)
+				(polyline
+					(pts
+						(xy 0.762 1.27) (xy 0.762 2.286)
+					)
+					(stroke
+						(width 0.254)
+						(type default)
+					)
+					(fill
+						(type none)
+					)
+				)
+				(polyline
+					(pts
+						(xy 0.762 -0.508) (xy 0.762 0.508)
+					)
+					(stroke
+						(width 0.254)
+						(type default)
+					)
+					(fill
+						(type none)
+					)
+				)
+				(polyline
+					(pts
+						(xy 0.762 -1.778) (xy 2.54 -1.778)
+					)
+					(stroke
+						(width 0)
+						(type default)
+					)
+					(fill
+						(type none)
+					)
+				)
+				(polyline
+					(pts
+						(xy 0.762 -2.286) (xy 0.762 -1.27)
+					)
+					(stroke
+						(width 0.254)
+						(type default)
+					)
+					(fill
+						(type none)
+					)
+				)
+				(polyline
+					(pts
+						(xy 2.286 0) (xy 1.27 -0.381) (xy 1.27 0.381) (xy 2.286 0)
+					)
+					(stroke
+						(width 0)
+						(type default)
+					)
+					(fill
+						(type outline)
+					)
+				)
+				(polyline
+					(pts
+						(xy 2.54 2.54) (xy 2.54 0) (xy 0.762 0)
+					)
+					(stroke
+						(width 0)
+						(type default)
+					)
+					(fill
+						(type none)
+					)
+				)
+				(polyline
+					(pts
+						(xy 2.54 -2.54) (xy 2.54 -1.778)
+					)
+					(stroke
+						(width 0)
+						(type default)
+					)
+					(fill
+						(type none)
+					)
+				)
+			)
+			(symbol "Si2307CDS_1_1"
+				(circle
+					(center 1.651 0)
+					(radius 2.794)
+					(stroke
+						(width 0.254)
+						(type default)
+					)
+					(fill
+						(type background)
+					)
+				)
+				(circle
+					(center 2.54 1.778)
+					(radius 0.1778)
+					(stroke
+						(width 0)
+						(type default)
+					)
+					(fill
+						(type outline)
+					)
+				)
+				(pin input line
+					(at -3.81 1.27 0)
+					(length 2.54)
+					(name "G"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+					(number "1"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at 2.54 5.08 270)
+					(length 2.54)
+					(name "S"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+					(number "2"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at 2.54 -5.08 90)
+					(length 2.54)
+					(name "D"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+					(number "3"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+				)
+			)
+			(embedded_fonts no)
+		)
 		(symbol "Transistor_FET:2N7002"
 			(pin_names
 				(offset 0)
@@ -2139,320 +2416,6 @@
 				)
 			)
 			(symbol "2N7002_1_1"
-				(pin input line
-					(at -5.08 0 0)
-					(length 2.54)
-					(name "G"
-						(effects
-							(font
-								(size 1.27 1.27)
-							)
-						)
-					)
-					(number "1"
-						(effects
-							(font
-								(size 1.27 1.27)
-							)
-						)
-					)
-				)
-				(pin passive line
-					(at 2.54 -5.08 90)
-					(length 2.54)
-					(name "S"
-						(effects
-							(font
-								(size 1.27 1.27)
-							)
-						)
-					)
-					(number "2"
-						(effects
-							(font
-								(size 1.27 1.27)
-							)
-						)
-					)
-				)
-				(pin passive line
-					(at 2.54 5.08 270)
-					(length 2.54)
-					(name "D"
-						(effects
-							(font
-								(size 1.27 1.27)
-							)
-						)
-					)
-					(number "3"
-						(effects
-							(font
-								(size 1.27 1.27)
-							)
-						)
-					)
-				)
-			)
-			(embedded_fonts no)
-		)
-		(symbol "Transistor_FET:AO3401A"
-			(pin_names
-				(hide yes)
-			)
-			(exclude_from_sim no)
-			(in_bom yes)
-			(on_board yes)
-			(in_pos_files yes)
-			(duplicate_pin_numbers_are_jumpers no)
-			(property "Reference" "Q"
-				(at 5.08 1.905 0)
-				(show_name no)
-				(do_not_autoplace no)
-				(effects
-					(font
-						(size 1.27 1.27)
-					)
-					(justify left)
-				)
-			)
-			(property "Value" "AO3401A"
-				(at 5.08 0 0)
-				(show_name no)
-				(do_not_autoplace no)
-				(effects
-					(font
-						(size 1.27 1.27)
-					)
-					(justify left)
-				)
-			)
-			(property "Footprint" "Package_TO_SOT_SMD:SOT-23"
-				(at 5.08 -1.905 0)
-				(show_name no)
-				(do_not_autoplace no)
-				(hide yes)
-				(effects
-					(font
-						(size 1.27 1.27)
-						(italic yes)
-					)
-					(justify left)
-				)
-			)
-			(property "Datasheet" "http://www.aosmd.com/pdfs/datasheet/AO3401A.pdf"
-				(at 5.08 -3.81 0)
-				(show_name no)
-				(do_not_autoplace no)
-				(hide yes)
-				(effects
-					(font
-						(size 1.27 1.27)
-					)
-					(justify left)
-				)
-			)
-			(property "Description" "-4.0A Id, -30V Vds, P-Channel MOSFET, SOT-23"
-				(at 0 0 0)
-				(show_name no)
-				(do_not_autoplace no)
-				(hide yes)
-				(effects
-					(font
-						(size 1.27 1.27)
-					)
-				)
-			)
-			(property "ki_keywords" "P-Channel MOSFET"
-				(at 0 0 0)
-				(show_name no)
-				(do_not_autoplace no)
-				(hide yes)
-				(effects
-					(font
-						(size 1.27 1.27)
-					)
-				)
-			)
-			(property "ki_fp_filters" "SOT?23*"
-				(at 0 0 0)
-				(show_name no)
-				(do_not_autoplace no)
-				(hide yes)
-				(effects
-					(font
-						(size 1.27 1.27)
-					)
-				)
-			)
-			(symbol "AO3401A_0_1"
-				(polyline
-					(pts
-						(xy 0.254 1.905) (xy 0.254 -1.905)
-					)
-					(stroke
-						(width 0.254)
-						(type default)
-					)
-					(fill
-						(type none)
-					)
-				)
-				(polyline
-					(pts
-						(xy 0.254 0) (xy -2.54 0)
-					)
-					(stroke
-						(width 0)
-						(type default)
-					)
-					(fill
-						(type none)
-					)
-				)
-				(polyline
-					(pts
-						(xy 0.762 2.286) (xy 0.762 1.27)
-					)
-					(stroke
-						(width 0.254)
-						(type default)
-					)
-					(fill
-						(type none)
-					)
-				)
-				(polyline
-					(pts
-						(xy 0.762 1.778) (xy 3.302 1.778) (xy 3.302 -1.778) (xy 0.762 -1.778)
-					)
-					(stroke
-						(width 0)
-						(type default)
-					)
-					(fill
-						(type none)
-					)
-				)
-				(polyline
-					(pts
-						(xy 0.762 0.508) (xy 0.762 -0.508)
-					)
-					(stroke
-						(width 0.254)
-						(type default)
-					)
-					(fill
-						(type none)
-					)
-				)
-				(polyline
-					(pts
-						(xy 0.762 -1.27) (xy 0.762 -2.286)
-					)
-					(stroke
-						(width 0.254)
-						(type default)
-					)
-					(fill
-						(type none)
-					)
-				)
-				(circle
-					(center 1.651 0)
-					(radius 2.794)
-					(stroke
-						(width 0.254)
-						(type default)
-					)
-					(fill
-						(type none)
-					)
-				)
-				(polyline
-					(pts
-						(xy 2.286 0) (xy 1.27 0.381) (xy 1.27 -0.381) (xy 2.286 0)
-					)
-					(stroke
-						(width 0)
-						(type default)
-					)
-					(fill
-						(type outline)
-					)
-				)
-				(polyline
-					(pts
-						(xy 2.54 2.54) (xy 2.54 1.778)
-					)
-					(stroke
-						(width 0)
-						(type default)
-					)
-					(fill
-						(type none)
-					)
-				)
-				(circle
-					(center 2.54 1.778)
-					(radius 0.254)
-					(stroke
-						(width 0)
-						(type default)
-					)
-					(fill
-						(type outline)
-					)
-				)
-				(circle
-					(center 2.54 -1.778)
-					(radius 0.254)
-					(stroke
-						(width 0)
-						(type default)
-					)
-					(fill
-						(type outline)
-					)
-				)
-				(polyline
-					(pts
-						(xy 2.54 -2.54) (xy 2.54 0) (xy 0.762 0)
-					)
-					(stroke
-						(width 0)
-						(type default)
-					)
-					(fill
-						(type none)
-					)
-				)
-				(polyline
-					(pts
-						(xy 2.794 -0.508) (xy 2.921 -0.381) (xy 3.683 -0.381) (xy 3.81 -0.254)
-					)
-					(stroke
-						(width 0)
-						(type default)
-					)
-					(fill
-						(type none)
-					)
-				)
-				(polyline
-					(pts
-						(xy 3.302 -0.381) (xy 2.921 0.254) (xy 3.683 0.254) (xy 3.302 -0.381)
-					)
-					(stroke
-						(width 0)
-						(type default)
-					)
-					(fill
-						(type none)
-					)
-				)
-			)
-			(symbol "AO3401A_1_1"
 				(pin input line
 					(at -5.08 0 0)
 					(length 2.54)
@@ -4097,7 +4060,7 @@
 	)
 	(rectangle
 		(start 243.84 85.09)
-		(end 370.84 128.27)
+		(end 330.2 128.27)
 		(stroke
 			(width 0)
 			(type default)
@@ -4351,6 +4314,12 @@
 		(uuid "09d67e8d-6523-46e3-a620-f53cf25c11ba")
 	)
 	(junction
+		(at 311.15 105.41)
+		(diameter 0)
+		(color 0 0 0 0)
+		(uuid "1d371ef0-9d4f-41e3-a584-c19b205d102b")
+	)
+	(junction
 		(at 209.55 162.56)
 		(diameter 0)
 		(color 0 0 0 0)
@@ -4363,12 +4332,6 @@
 		(uuid "329495f6-4a82-49f3-9b2f-46b2964fa1a4")
 	)
 	(junction
-		(at 353.06 105.41)
-		(diameter 0)
-		(color 0 0 0 0)
-		(uuid "37112cdc-5bd4-452b-9ce6-56442924f61c")
-	)
-	(junction
 		(at 138.43 30.48)
 		(diameter 0)
 		(color 0 0 0 0)
@@ -4379,12 +4342,6 @@
 		(diameter 0)
 		(color 0 0 0 0)
 		(uuid "475862f3-d3b7-4ba2-abf7-35a86f17a99c")
-	)
-	(junction
-		(at 257.81 106.68)
-		(diameter 0)
-		(color 0 0 0 0)
-		(uuid "4e6cc86b-9fd7-47bd-9b3c-f20a88def415")
 	)
 	(junction
 		(at 114.3 83.82)
@@ -4518,17 +4475,7 @@
 	)
 	(wire
 		(pts
-			(xy 257.81 95.25) (xy 257.81 97.79)
-		)
-		(stroke
-			(width 0)
-			(type default)
-		)
-		(uuid "097a429a-8815-45ee-9ae3-4f26b2b36524")
-	)
-	(wire
-		(pts
-			(xy 353.06 95.25) (xy 353.06 96.52)
+			(xy 311.15 95.25) (xy 311.15 96.52)
 		)
 		(stroke
 			(width 0)
@@ -4598,7 +4545,7 @@
 	)
 	(wire
 		(pts
-			(xy 292.1 121.92) (xy 292.1 124.46)
+			(xy 262.89 120.65) (xy 262.89 123.19)
 		)
 		(stroke
 			(width 0)
@@ -4718,7 +4665,7 @@
 	)
 	(wire
 		(pts
-			(xy 313.69 111.76) (xy 322.58 111.76)
+			(xy 285.75 111.76) (xy 294.64 111.76)
 		)
 		(stroke
 			(width 0)
@@ -4798,7 +4745,7 @@
 	)
 	(wire
 		(pts
-			(xy 281.94 124.46) (xy 292.1 124.46)
+			(xy 260.35 123.19) (xy 262.89 123.19)
 		)
 		(stroke
 			(width 0)
@@ -4828,17 +4775,7 @@
 	)
 	(wire
 		(pts
-			(xy 257.81 105.41) (xy 257.81 106.68)
-		)
-		(stroke
-			(width 0)
-			(type default)
-		)
-		(uuid "24826e2a-5e01-41d0-9ea7-726dc00ced89")
-	)
-	(wire
-		(pts
-			(xy 339.09 106.68) (xy 339.09 105.41)
+			(xy 311.15 106.68) (xy 311.15 105.41)
 		)
 		(stroke
 			(width 0)
@@ -5168,7 +5105,7 @@
 	)
 	(wire
 		(pts
-			(xy 353.06 104.14) (xy 353.06 105.41)
+			(xy 311.15 104.14) (xy 311.15 105.41)
 		)
 		(stroke
 			(width 0)
@@ -5218,16 +5155,6 @@
 	)
 	(wire
 		(pts
-			(xy 353.06 105.41) (xy 353.06 106.68)
-		)
-		(stroke
-			(width 0)
-			(type default)
-		)
-		(uuid "60ea04a2-21db-47da-a9f5-553f29b3f634")
-	)
-	(wire
-		(pts
 			(xy 123.19 22.86) (xy 146.05 22.86)
 		)
 		(stroke
@@ -5235,16 +5162,6 @@
 			(type default)
 		)
 		(uuid "612ecf79-c399-43c1-a9c8-666bb0092648")
-	)
-	(wire
-		(pts
-			(xy 257.81 106.68) (xy 257.81 107.95)
-		)
-		(stroke
-			(width 0)
-			(type default)
-		)
-		(uuid "6250762d-10b9-4dca-8b17-186a565b1036")
 	)
 	(wire
 		(pts
@@ -5338,16 +5255,6 @@
 	)
 	(wire
 		(pts
-			(xy 339.09 105.41) (xy 353.06 105.41)
-		)
-		(stroke
-			(width 0)
-			(type default)
-		)
-		(uuid "6af580a3-b680-4046-be08-39672df86b61")
-	)
-	(wire
-		(pts
 			(xy 180.34 116.84) (xy 196.85 116.84)
 		)
 		(stroke
@@ -5358,7 +5265,7 @@
 	)
 	(wire
 		(pts
-			(xy 281.94 104.14) (xy 292.1 104.14)
+			(xy 260.35 102.87) (xy 262.89 102.87)
 		)
 		(stroke
 			(width 0)
@@ -5488,16 +5395,6 @@
 	)
 	(wire
 		(pts
-			(xy 255.27 95.25) (xy 257.81 95.25)
-		)
-		(stroke
-			(width 0)
-			(type default)
-		)
-		(uuid "84421b13-4d0d-48b6-a2a4-25a8f5650398")
-	)
-	(wire
-		(pts
 			(xy 160.02 162.56) (xy 160.02 167.64)
 		)
 		(stroke
@@ -5588,7 +5485,7 @@
 	)
 	(wire
 		(pts
-			(xy 359.41 105.41) (xy 353.06 105.41)
+			(xy 311.15 105.41) (xy 318.77 105.41)
 		)
 		(stroke
 			(width 0)
@@ -5598,7 +5495,7 @@
 	)
 	(wire
 		(pts
-			(xy 292.1 104.14) (xy 292.1 101.6)
+			(xy 262.89 102.87) (xy 262.89 100.33)
 		)
 		(stroke
 			(width 0)
@@ -5738,7 +5635,7 @@
 	)
 	(wire
 		(pts
-			(xy 299.72 114.3) (xy 297.18 114.3)
+			(xy 271.78 114.3) (xy 269.24 114.3)
 		)
 		(stroke
 			(width 0)
@@ -5848,16 +5745,6 @@
 	)
 	(wire
 		(pts
-			(xy 257.81 106.68) (xy 270.51 106.68)
-		)
-		(stroke
-			(width 0)
-			(type default)
-		)
-		(uuid "bc550514-ba8a-4829-9651-3341b2bf2175")
-	)
-	(wire
-		(pts
 			(xy 256.54 157.48) (xy 269.24 157.48)
 		)
 		(stroke
@@ -5868,7 +5755,7 @@
 	)
 	(wire
 		(pts
-			(xy 279.4 114.3) (xy 287.02 114.3)
+			(xy 251.46 114.3) (xy 259.08 114.3)
 		)
 		(stroke
 			(width 0)
@@ -5918,7 +5805,7 @@
 	)
 	(wire
 		(pts
-			(xy 339.09 118.11) (xy 339.09 116.84)
+			(xy 311.15 118.11) (xy 311.15 116.84)
 		)
 		(stroke
 			(width 0)
@@ -5985,16 +5872,6 @@
 			(type default)
 		)
 		(uuid "d17ef7c7-3c07-4874-a02f-595bca25aba5")
-	)
-	(wire
-		(pts
-			(xy 257.81 115.57) (xy 257.81 116.84)
-		)
-		(stroke
-			(width 0)
-			(type default)
-		)
-		(uuid "d1d98f7a-0fcc-4a52-becf-f89ef131e6e6")
 	)
 	(wire
 		(pts
@@ -6068,7 +5945,7 @@
 	)
 	(wire
 		(pts
-			(xy 279.4 93.98) (xy 287.02 93.98)
+			(xy 251.46 93.98) (xy 259.08 93.98)
 		)
 		(stroke
 			(width 0)
@@ -6108,7 +5985,7 @@
 	)
 	(wire
 		(pts
-			(xy 330.2 111.76) (xy 331.47 111.76)
+			(xy 302.26 111.76) (xy 303.53 111.76)
 		)
 		(stroke
 			(width 0)
@@ -6168,23 +6045,13 @@
 	)
 	(wire
 		(pts
-			(xy 299.72 93.98) (xy 297.18 93.98)
+			(xy 271.78 93.98) (xy 269.24 93.98)
 		)
 		(stroke
 			(width 0)
 			(type default)
 		)
 		(uuid "f94e5e29-affa-4ae2-bfd6-6e1e90e6b761")
-	)
-	(wire
-		(pts
-			(xy 353.06 114.3) (xy 353.06 115.57)
-		)
-		(stroke
-			(width 0)
-			(type default)
-		)
-		(uuid "f97c7ab8-c7d7-421e-bdf9-9ff8580f5aef")
 	)
 	(wire
 		(pts
@@ -6285,16 +6152,6 @@
 			(justify right bottom)
 		)
 		(uuid "1efa339a-f8c3-4c07-8dbc-1387b6f90c54")
-	)
-	(label "~{EN_{L}}{slash}2"
-		(at 270.51 106.68 180)
-		(effects
-			(font
-				(size 1.27 1.27)
-			)
-			(justify right bottom)
-		)
-		(uuid "208661d6-826d-4a1f-99bc-b235e99a245e")
 	)
 	(label "F1"
 		(at 233.68 219.71 0)
@@ -6487,7 +6344,7 @@
 		(uuid "83b2d1ff-51e3-49a3-911a-314ce6672fa4")
 	)
 	(label "xREADY"
-		(at 279.4 114.3 0)
+		(at 251.46 114.3 0)
 		(effects
 			(font
 				(size 1.27 1.27)
@@ -6507,7 +6364,7 @@
 		(uuid "8f40b350-2382-4741-a053-3bd06a261f24")
 	)
 	(label "EN_GPIO"
-		(at 313.69 111.76 0)
+		(at 285.75 111.76 0)
 		(effects
 			(font
 				(size 1.27 1.27)
@@ -6556,16 +6413,6 @@
 		)
 		(uuid "993f6f2d-2f5c-4bac-a8eb-2622042098bb")
 	)
-	(label "~{EN_{L}}{slash}2"
-		(at 281.94 104.14 0)
-		(effects
-			(font
-				(size 1.27 1.27)
-			)
-			(justify left bottom)
-		)
-		(uuid "99b1c193-02ad-4f51-94da-70c6b005f687")
-	)
 	(label "NOMINAL_ON"
 		(at 231.14 116.84 180)
 		(effects
@@ -6576,18 +6423,8 @@
 		)
 		(uuid "9a1f8b20-3ce8-4fa1-ac85-29962d861f52")
 	)
-	(label "~{EN_{L}}{slash}2"
-		(at 281.94 124.46 0)
-		(effects
-			(font
-				(size 1.27 1.27)
-			)
-			(justify left bottom)
-		)
-		(uuid "9b972d4d-6556-4552-803f-70c583f28614")
-	)
 	(label "F"
-		(at 279.4 93.98 0)
+		(at 251.46 93.98 0)
 		(effects
 			(font
 				(size 1.27 1.27)
@@ -6828,7 +6665,7 @@
 	)
 	(hierarchical_label "READY"
 		(shape output)
-		(at 299.72 114.3 0)
+		(at 271.78 114.3 0)
 		(effects
 			(font
 				(size 1.27 1.27)
@@ -6883,7 +6720,7 @@
 	)
 	(hierarchical_label "FAULT"
 		(shape output)
-		(at 299.72 93.98 0)
+		(at 271.78 93.98 0)
 		(effects
 			(font
 				(size 1.27 1.27)
@@ -6903,9 +6740,20 @@
 		)
 		(uuid "b25db700-a0be-4fd0-a9f4-7a0f5744a931")
 	)
+	(hierarchical_label "~{EN_{L}}"
+		(shape input)
+		(at 260.35 123.19 180)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+			(justify right)
+		)
+		(uuid "b4e20eae-9b0b-46ad-b500-b3f3d7c40d92")
+	)
 	(hierarchical_label "~{EN_GPIO}"
 		(shape output)
-		(at 359.41 105.41 0)
+		(at 318.77 105.41 0)
 		(effects
 			(font
 				(size 1.27 1.27)
@@ -6913,17 +6761,6 @@
 			(justify left)
 		)
 		(uuid "c270bfdf-8a9b-4c81-ba80-fd74d9cc9744")
-	)
-	(hierarchical_label "~{EN_{L}}"
-		(shape input)
-		(at 255.27 95.25 180)
-		(effects
-			(font
-				(size 1.27 1.27)
-			)
-			(justify right)
-		)
-		(uuid "d1f8f5c6-7d9f-4c1c-a2d6-1f5d5abf08f3")
 	)
 	(hierarchical_label "~{P2}"
 		(shape input)
@@ -6946,6 +6783,17 @@
 			(justify right)
 		)
 		(uuid "e51ab1db-c25c-425b-aa6a-ffdcbda79785")
+	)
+	(hierarchical_label "~{EN_{L}}"
+		(shape input)
+		(at 260.35 102.87 180)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+			(justify right)
+		)
+		(uuid "f46ef289-ea4d-49eb-b9da-4e42b33f6aec")
 	)
 	(symbol
 		(lib_id "power:GND")
@@ -7425,8 +7273,113 @@
 		)
 	)
 	(symbol
+		(lib_id "PCM_Transistor_MOSFET_AKL:Si2307CDS")
+		(at 264.16 96.52 90)
+		(unit 1)
+		(body_style 1)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(in_pos_files yes)
+		(dnp no)
+		(fields_autoplaced yes)
+		(uuid "15e39b79-0000-4b00-9db5-71e9ffd510bc")
+		(property "Reference" "Q1"
+			(at 264.16 87.63 90)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Value" "Si2307CDS"
+			(at 264.16 90.17 90)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Footprint" "Package_TO_SOT_SMD:SOT-23"
+			(at 266.7 91.44 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Datasheet" "https://www.tme.eu/Document/479be6117a64744fd57fecc1e177109f/SI2307CDS-T1-GE3.pdf"
+			(at 264.16 96.52 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Description" "SOT-23 P-MOSFET enchancement mode transistor, 30V, 3.5A, 1.8W, Alternate KiCAD Library"
+			(at 264.16 96.52 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "MPN" ""
+			(at 264.16 96.52 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "LCSC Part" ""
+			(at 264.16 96.52 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(pin "1"
+			(uuid "d92ec871-f812-40ff-b3e4-44a261fda2bf")
+		)
+		(pin "3"
+			(uuid "0f516e1c-cc7a-41c2-990b-540cb66d3448")
+		)
+		(pin "2"
+			(uuid "1a0e0cd1-86c5-445a-a77b-8c34db288032")
+		)
+		(instances
+			(project "SLCU"
+				(path "/f738e776-c49a-4f35-8deb-cc918068af7e/a73242b6-6ffd-4c9a-aac8-7624518f0cac"
+					(reference "Q1")
+					(unit 1)
+				)
+			)
+		)
+	)
+	(symbol
 		(lib_id "power:GND")
-		(at 339.09 118.11 0)
+		(at 311.15 118.11 0)
 		(mirror y)
 		(unit 1)
 		(body_style 1)
@@ -7437,7 +7390,7 @@
 		(dnp no)
 		(uuid "17321db8-9240-474d-ab61-69eaac108777")
 		(property "Reference" "#PWR030"
-			(at 339.09 124.46 0)
+			(at 311.15 124.46 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -7448,7 +7401,7 @@
 			)
 		)
 		(property "Value" "GND"
-			(at 341.122 122.174 0)
+			(at 313.182 122.174 0)
 			(show_name no)
 			(do_not_autoplace no)
 			(effects
@@ -7459,7 +7412,7 @@
 			)
 		)
 		(property "Footprint" ""
-			(at 339.09 118.11 0)
+			(at 311.15 118.11 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -7470,7 +7423,7 @@
 			)
 		)
 		(property "Datasheet" ""
-			(at 339.09 118.11 0)
+			(at 311.15 118.11 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -7481,7 +7434,7 @@
 			)
 		)
 		(property "Description" "Power symbol creates a global label with name \"GND\" , ground"
-			(at 339.09 118.11 0)
+			(at 311.15 118.11 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -8855,127 +8808,6 @@
 		)
 	)
 	(symbol
-		(lib_id "PCM_Resistor_AKL:R_4x0603_Sep_Concave")
-		(at 257.81 111.76 0)
-		(unit 2)
-		(body_style 1)
-		(exclude_from_sim no)
-		(in_bom yes)
-		(on_board yes)
-		(in_pos_files yes)
-		(dnp no)
-		(uuid "433b27a1-1d0d-48a2-a8f6-8b21573285f9")
-		(property "Reference" "RN7"
-			(at 259.334 113.03 0)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-				(justify left)
-			)
-		)
-		(property "Value" "4.7k"
-			(at 259.334 110.49 0)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-				(justify left)
-			)
-		)
-		(property "Footprint" "external_ECAD:RES-ARRAY-SMD_0603-8P-L3.2-W1.6-BL"
-			(at 257.81 124.46 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(property "Datasheet" "https://www.lcsc.com/datasheet/C1980.pdf"
-			(at 257.81 111.76 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(property "Description" "4x0603 SMD resistor Network, Isolated, European Symbol, Alternate KiCad Library"
-			(at 257.81 111.76 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(property "MPN" "4D03WGJ0472T5E"
-			(at 257.81 111.76 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(property "LCSC Part" "C1980"
-			(at 257.81 111.76 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(pin "8"
-			(uuid "38f05a61-c119-4028-ac8b-d25332c28742")
-		)
-		(pin "3"
-			(uuid "52e0147a-3059-43f2-acb5-f7bdae313101")
-		)
-		(pin "1"
-			(uuid "0ddd3212-afd9-40e6-9bfc-20cbee8a6228")
-		)
-		(pin "2"
-			(uuid "66cb0c47-432d-4360-8902-7d76e57dedeb")
-		)
-		(pin "7"
-			(uuid "6386b13b-f7af-4c51-a656-d7f05b7cf43d")
-		)
-		(pin "4"
-			(uuid "ea956de6-a597-4d50-97be-c3c5371e71e6")
-		)
-		(pin "5"
-			(uuid "bcb39bc5-448a-4373-9a14-164ea735e9ac")
-		)
-		(pin "6"
-			(uuid "916aec4f-bbb9-42df-b5ff-ef756d512140")
-		)
-		(instances
-			(project "SLCU"
-				(path "/f738e776-c49a-4f35-8deb-cc918068af7e/a73242b6-6ffd-4c9a-aac8-7624518f0cac"
-					(reference "RN7")
-					(unit 2)
-				)
-			)
-		)
-	)
-	(symbol
 		(lib_id "Transistor_FET:2N7002")
 		(at 318.77 219.71 0)
 		(unit 1)
@@ -9510,85 +9342,6 @@
 		)
 	)
 	(symbol
-		(lib_id "power:GND")
-		(at 353.06 115.57 0)
-		(mirror y)
-		(unit 1)
-		(body_style 1)
-		(exclude_from_sim no)
-		(in_bom yes)
-		(on_board yes)
-		(in_pos_files yes)
-		(dnp no)
-		(uuid "51eea42b-64e3-461b-bf57-1a79d07a856a")
-		(property "Reference" "#PWR028"
-			(at 353.06 121.92 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(property "Value" "GND"
-			(at 355.092 119.634 0)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-				(justify left)
-			)
-		)
-		(property "Footprint" ""
-			(at 353.06 115.57 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(property "Datasheet" ""
-			(at 353.06 115.57 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(property "Description" "Power symbol creates a global label with name \"GND\" , ground"
-			(at 353.06 115.57 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(pin "1"
-			(uuid "cced9f4d-3706-4f73-9450-4e890d395db2")
-		)
-		(instances
-			(project "SLCU"
-				(path "/f738e776-c49a-4f35-8deb-cc918068af7e/a73242b6-6ffd-4c9a-aac8-7624518f0cac"
-					(reference "#PWR028")
-					(unit 1)
-				)
-			)
-		)
-	)
-	(symbol
 		(lib_id "external_ECAD:CD4028BNSR")
 		(at 127 105.41 0)
 		(unit 1)
@@ -10057,116 +9810,6 @@
 			(project "SLCU"
 				(path "/f738e776-c49a-4f35-8deb-cc918068af7e/a73242b6-6ffd-4c9a-aac8-7624518f0cac"
 					(reference "#PWR054")
-					(unit 1)
-				)
-			)
-		)
-	)
-	(symbol
-		(lib_id "Transistor_FET:AO3401A")
-		(at 292.1 96.52 270)
-		(mirror x)
-		(unit 1)
-		(body_style 1)
-		(exclude_from_sim no)
-		(in_bom yes)
-		(on_board yes)
-		(in_pos_files yes)
-		(dnp no)
-		(uuid "6855a96d-e3ed-41f4-98b3-d01a6310e503")
-		(property "Reference" "Q1"
-			(at 288.798 88.138 90)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-				(justify left)
-			)
-		)
-		(property "Value" "AO3401A"
-			(at 288.798 90.678 90)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-				(justify left)
-			)
-		)
-		(property "Footprint" "Package_TO_SOT_SMD:SOT-23"
-			(at 290.195 91.44 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-					(italic yes)
-				)
-				(justify left)
-			)
-		)
-		(property "Datasheet" "https://www.lcsc.com/datasheet/C15127.pdf"
-			(at 288.29 91.44 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-				(justify left)
-			)
-		)
-		(property "Description" "-4.0A Id, -30V Vds, P-Channel MOSFET, SOT-23"
-			(at 292.1 96.52 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(property "MPN" "AO3401A"
-			(at 292.1 96.52 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(property "LCSC Part" "C15127"
-			(at 292.1 96.52 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(pin "1"
-			(uuid "afe195da-fd81-4b87-a172-e75b8d3ff96d")
-		)
-		(pin "3"
-			(uuid "10a8c108-6f5d-4eed-a30a-ba9b75699f28")
-		)
-		(pin "2"
-			(uuid "91539755-cfe3-4278-88bf-ddfff20ef60c")
-		)
-		(instances
-			(project "SLCU"
-				(path "/f738e776-c49a-4f35-8deb-cc918068af7e/a73242b6-6ffd-4c9a-aac8-7624518f0cac"
-					(reference "Q1")
 					(unit 1)
 				)
 			)
@@ -11373,7 +11016,7 @@
 	)
 	(symbol
 		(lib_id "power:+12V")
-		(at 353.06 95.25 0)
+		(at 311.15 95.25 0)
 		(unit 1)
 		(body_style 1)
 		(exclude_from_sim no)
@@ -11383,7 +11026,7 @@
 		(dnp no)
 		(uuid "7ef8179d-f2d7-4f27-a517-b2caafd326a0")
 		(property "Reference" "#PWR026"
-			(at 353.06 99.06 0)
+			(at 311.15 99.06 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -11394,7 +11037,7 @@
 			)
 		)
 		(property "Value" "+12V"
-			(at 353.06 91.44 0)
+			(at 311.15 91.44 0)
 			(show_name no)
 			(do_not_autoplace no)
 			(effects
@@ -11404,7 +11047,7 @@
 			)
 		)
 		(property "Footprint" ""
-			(at 353.06 95.25 0)
+			(at 311.15 95.25 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -11415,7 +11058,7 @@
 			)
 		)
 		(property "Datasheet" ""
-			(at 353.06 95.25 0)
+			(at 311.15 95.25 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -11426,7 +11069,7 @@
 			)
 		)
 		(property "Description" "Power symbol creates a global label with name \"+12V\""
-			(at 353.06 95.25 0)
+			(at 311.15 95.25 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -13595,128 +13238,6 @@
 		)
 	)
 	(symbol
-		(lib_id "PCM_Resistor_AKL:R_4x0603_Sep_Concave")
-		(at 353.06 100.33 0)
-		(mirror x)
-		(unit 4)
-		(body_style 1)
-		(exclude_from_sim no)
-		(in_bom yes)
-		(on_board yes)
-		(in_pos_files yes)
-		(dnp no)
-		(uuid "a9f8ff61-1bcb-442c-bec5-6e304f1b1e5d")
-		(property "Reference" "RN7"
-			(at 354.584 99.06 0)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-				(justify left)
-			)
-		)
-		(property "Value" "4.7k"
-			(at 354.584 101.6 0)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-				(justify left)
-			)
-		)
-		(property "Footprint" "external_ECAD:RES-ARRAY-SMD_0603-8P-L3.2-W1.6-BL"
-			(at 353.06 87.63 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(property "Datasheet" "https://www.lcsc.com/datasheet/C1980.pdf"
-			(at 353.06 100.33 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(property "Description" "4x0603 SMD resistor Network, Isolated, European Symbol, Alternate KiCad Library"
-			(at 353.06 100.33 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(property "MPN" "4D03WGJ0472T5E"
-			(at 353.06 100.33 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(property "LCSC Part" "C1980"
-			(at 353.06 100.33 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(pin "8"
-			(uuid "76639a1b-6ffb-4257-966a-d26ebd4ea537")
-		)
-		(pin "3"
-			(uuid "52e0147a-3059-43f2-acb5-f7bdae313103")
-		)
-		(pin "1"
-			(uuid "747aa761-4f97-434c-ab42-d7efddc3f08b")
-		)
-		(pin "2"
-			(uuid "c6a3390e-3900-4eb2-8c43-6c5376cde5c8")
-		)
-		(pin "7"
-			(uuid "137e9347-41de-4382-a261-1e8efd704ddd")
-		)
-		(pin "4"
-			(uuid "0b69d68f-31dd-4854-9134-55f94bddc958")
-		)
-		(pin "5"
-			(uuid "9aa32a74-1c9f-4c23-b8cc-25cec2c86fac")
-		)
-		(pin "6"
-			(uuid "916aec4f-bbb9-42df-b5ff-ef756d512142")
-		)
-		(instances
-			(project "SLCU"
-				(path "/f738e776-c49a-4f35-8deb-cc918068af7e/a73242b6-6ffd-4c9a-aac8-7624518f0cac"
-					(reference "RN7")
-					(unit 4)
-				)
-			)
-		)
-	)
-	(symbol
 		(lib_id "power:GND")
 		(at 355.6 226.06 0)
 		(unit 1)
@@ -14040,128 +13561,6 @@
 			(project "SLCU"
 				(path "/f738e776-c49a-4f35-8deb-cc918068af7e/a73242b6-6ffd-4c9a-aac8-7624518f0cac"
 					(reference "D7")
-					(unit 1)
-				)
-			)
-		)
-	)
-	(symbol
-		(lib_id "PCM_Resistor_AKL:R_4x0603_Sep_Concave")
-		(at 257.81 101.6 0)
-		(mirror x)
-		(unit 1)
-		(body_style 1)
-		(exclude_from_sim no)
-		(in_bom yes)
-		(on_board yes)
-		(in_pos_files yes)
-		(dnp no)
-		(uuid "b030704e-5ac5-495f-a354-be8cf2116c5d")
-		(property "Reference" "RN7"
-			(at 259.334 102.87 0)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-				(justify left)
-			)
-		)
-		(property "Value" "4.7k"
-			(at 259.334 100.33 0)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-				(justify left)
-			)
-		)
-		(property "Footprint" "external_ECAD:RES-ARRAY-SMD_0603-8P-L3.2-W1.6-BL"
-			(at 257.81 88.9 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(property "Datasheet" "https://www.lcsc.com/datasheet/C1980.pdf"
-			(at 257.81 101.6 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(property "Description" "4x0603 SMD resistor Network, Isolated, European Symbol, Alternate KiCad Library"
-			(at 257.81 101.6 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(property "MPN" "4D03WGJ0472T5E"
-			(at 257.81 101.6 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(property "LCSC Part" "C1980"
-			(at 257.81 101.6 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(pin "8"
-			(uuid "1d40d603-1f3f-4e06-be4d-22a38f93c409")
-		)
-		(pin "3"
-			(uuid "52e0147a-3059-43f2-acb5-f7bdae313104")
-		)
-		(pin "1"
-			(uuid "83ac634c-21c8-4c7c-9675-645d853401b7")
-		)
-		(pin "2"
-			(uuid "c6a3390e-3900-4eb2-8c43-6c5376cde5cb")
-		)
-		(pin "7"
-			(uuid "137e9347-41de-4382-a261-1e8efd704de0")
-		)
-		(pin "4"
-			(uuid "ea956de6-a597-4d50-97be-c3c5371e71ea")
-		)
-		(pin "5"
-			(uuid "bcb39bc5-448a-4373-9a14-164ea735e9b0")
-		)
-		(pin "6"
-			(uuid "916aec4f-bbb9-42df-b5ff-ef756d512143")
-		)
-		(instances
-			(project "SLCU"
-				(path "/f738e776-c49a-4f35-8deb-cc918068af7e/a73242b6-6ffd-4c9a-aac8-7624518f0cac"
-					(reference "RN7")
 					(unit 1)
 				)
 			)
@@ -15320,85 +14719,6 @@
 		)
 	)
 	(symbol
-		(lib_id "power:GND")
-		(at 257.81 116.84 0)
-		(mirror y)
-		(unit 1)
-		(body_style 1)
-		(exclude_from_sim no)
-		(in_bom yes)
-		(on_board yes)
-		(in_pos_files yes)
-		(dnp no)
-		(uuid "ce77af45-3c42-4d44-b011-e7483f557fed")
-		(property "Reference" "#PWR029"
-			(at 257.81 123.19 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(property "Value" "GND"
-			(at 259.842 120.904 0)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-				(justify left)
-			)
-		)
-		(property "Footprint" ""
-			(at 257.81 116.84 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(property "Datasheet" ""
-			(at 257.81 116.84 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(property "Description" "Power symbol creates a global label with name \"GND\" , ground"
-			(at 257.81 116.84 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(pin "1"
-			(uuid "7bf2e8e3-4d31-4cbf-bf7b-b929bfadc3d8")
-		)
-		(instances
-			(project "SLCU"
-				(path "/f738e776-c49a-4f35-8deb-cc918068af7e/a73242b6-6ffd-4c9a-aac8-7624518f0cac"
-					(reference "#PWR029")
-					(unit 1)
-				)
-			)
-		)
-	)
-	(symbol
 		(lib_id "power:+12V")
 		(at 355.6 195.58 0)
 		(unit 1)
@@ -15472,127 +14792,6 @@
 				(path "/f738e776-c49a-4f35-8deb-cc918068af7e/a73242b6-6ffd-4c9a-aac8-7624518f0cac"
 					(reference "#PWR040")
 					(unit 1)
-				)
-			)
-		)
-	)
-	(symbol
-		(lib_id "PCM_Resistor_AKL:R_4x0603_Sep_Concave")
-		(at 353.06 110.49 0)
-		(unit 3)
-		(body_style 1)
-		(exclude_from_sim no)
-		(in_bom yes)
-		(on_board yes)
-		(in_pos_files yes)
-		(dnp no)
-		(uuid "cfd411a3-83d9-4a8e-a2f9-649d5c67d80d")
-		(property "Reference" "RN7"
-			(at 354.584 109.22 0)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-				(justify left)
-			)
-		)
-		(property "Value" "4.7k"
-			(at 354.584 111.76 0)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-				(justify left)
-			)
-		)
-		(property "Footprint" "external_ECAD:RES-ARRAY-SMD_0603-8P-L3.2-W1.6-BL"
-			(at 353.06 123.19 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(property "Datasheet" "https://www.lcsc.com/datasheet/C1980.pdf"
-			(at 353.06 110.49 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(property "Description" "4x0603 SMD resistor Network, Isolated, European Symbol, Alternate KiCad Library"
-			(at 353.06 110.49 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(property "MPN" "4D03WGJ0472T5E"
-			(at 353.06 110.49 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(property "LCSC Part" "C1980"
-			(at 353.06 110.49 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(pin "8"
-			(uuid "be225604-b533-4c20-86fc-25248e9f54fc")
-		)
-		(pin "3"
-			(uuid "fc3af446-2810-47d7-ab7b-937d3c557e92")
-		)
-		(pin "1"
-			(uuid "679d8145-83a5-4aab-97b6-8e0b5a87b419")
-		)
-		(pin "2"
-			(uuid "c6a3390e-3900-4eb2-8c43-6c5376cde5ca")
-		)
-		(pin "7"
-			(uuid "137e9347-41de-4382-a261-1e8efd704ddf")
-		)
-		(pin "4"
-			(uuid "ea956de6-a597-4d50-97be-c3c5371e71ed")
-		)
-		(pin "5"
-			(uuid "bcb39bc5-448a-4373-9a14-164ea735e9b3")
-		)
-		(pin "6"
-			(uuid "ae5e0f9c-f712-46dc-927f-ccac4c597be7")
-		)
-		(instances
-			(project "SLCU"
-				(path "/f738e776-c49a-4f35-8deb-cc918068af7e/a73242b6-6ffd-4c9a-aac8-7624518f0cac"
-					(reference "RN7")
-					(unit 3)
 				)
 			)
 		)
@@ -15692,7 +14891,7 @@
 	)
 	(symbol
 		(lib_id "Transistor_FET:2N7002")
-		(at 336.55 111.76 0)
+		(at 308.61 111.76 0)
 		(unit 1)
 		(body_style 1)
 		(exclude_from_sim no)
@@ -15702,7 +14901,7 @@
 		(dnp no)
 		(uuid "d1a8c8b7-3c74-44e6-9bce-913ba0908ef6")
 		(property "Reference" "Q3"
-			(at 341.376 110.49 0)
+			(at 313.436 110.49 0)
 			(show_name no)
 			(do_not_autoplace no)
 			(effects
@@ -15713,7 +14912,7 @@
 			)
 		)
 		(property "Value" "2N7002W"
-			(at 341.376 113.03 0)
+			(at 313.436 113.03 0)
 			(show_name no)
 			(do_not_autoplace no)
 			(effects
@@ -15724,7 +14923,7 @@
 			)
 		)
 		(property "Footprint" "Package_TO_SOT_SMD:SOT-323_SC-70"
-			(at 341.63 113.665 0)
+			(at 313.69 113.665 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -15737,7 +14936,7 @@
 			)
 		)
 		(property "Datasheet" "https://www.onsemi.com/pub/Collateral/NDS7002A-D.PDF"
-			(at 341.63 115.57 0)
+			(at 313.69 115.57 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -15749,7 +14948,7 @@
 			)
 		)
 		(property "Description" "0.115A Id, 60V Vds, N-Channel MOSFET, SOT-23"
-			(at 336.55 111.76 0)
+			(at 308.61 111.76 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -15760,7 +14959,7 @@
 			)
 		)
 		(property "Sim.Device" ""
-			(at 336.55 111.76 0)
+			(at 308.61 111.76 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -15771,7 +14970,7 @@
 			)
 		)
 		(property "LCSC Part" "C7420322"
-			(at 336.55 111.76 0)
+			(at 308.61 111.76 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -15782,7 +14981,7 @@
 			)
 		)
 		(property "MPN" "2N7002W"
-			(at 336.55 111.76 0)
+			(at 308.61 111.76 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -16034,116 +15233,6 @@
 			(project "SLCU"
 				(path "/f738e776-c49a-4f35-8deb-cc918068af7e/a73242b6-6ffd-4c9a-aac8-7624518f0cac"
 					(reference "R10")
-					(unit 1)
-				)
-			)
-		)
-	)
-	(symbol
-		(lib_id "Transistor_FET:AO3401A")
-		(at 292.1 116.84 270)
-		(mirror x)
-		(unit 1)
-		(body_style 1)
-		(exclude_from_sim no)
-		(in_bom yes)
-		(on_board yes)
-		(in_pos_files yes)
-		(dnp no)
-		(uuid "d91b0b88-664f-4460-b859-23670e62bbd7")
-		(property "Reference" "Q4"
-			(at 288.798 108.458 90)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-				(justify left)
-			)
-		)
-		(property "Value" "AO3401A"
-			(at 288.798 110.998 90)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-				(justify left)
-			)
-		)
-		(property "Footprint" "Package_TO_SOT_SMD:SOT-23"
-			(at 290.195 111.76 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-					(italic yes)
-				)
-				(justify left)
-			)
-		)
-		(property "Datasheet" "https://www.lcsc.com/datasheet/C15127.pdf"
-			(at 288.29 111.76 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-				(justify left)
-			)
-		)
-		(property "Description" "-4.0A Id, -30V Vds, P-Channel MOSFET, SOT-23"
-			(at 292.1 116.84 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(property "MPN" "AO3401A"
-			(at 292.1 116.84 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(property "LCSC Part" "C15127"
-			(at 292.1 116.84 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(pin "1"
-			(uuid "820774e0-4db2-42d7-b26b-b7762e52e0f5")
-		)
-		(pin "3"
-			(uuid "b9ea0553-0d03-465f-b6c5-03d6215387d1")
-		)
-		(pin "2"
-			(uuid "80f82538-9c65-415b-9d70-1292405f8224")
-		)
-		(instances
-			(project "SLCU"
-				(path "/f738e776-c49a-4f35-8deb-cc918068af7e/a73242b6-6ffd-4c9a-aac8-7624518f0cac"
-					(reference "Q4")
 					(unit 1)
 				)
 			)
@@ -16609,6 +15698,109 @@
 		)
 	)
 	(symbol
+		(lib_id "Device:R")
+		(at 311.15 100.33 0)
+		(unit 1)
+		(body_style 1)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(in_pos_files yes)
+		(dnp no)
+		(uuid "e75cb796-594d-4e60-88c4-01f9931b502f")
+		(property "Reference" "R22"
+			(at 312.928 99.06 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+			)
+		)
+		(property "Value" "33k"
+			(at 312.928 101.6 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+			)
+		)
+		(property "Footprint" "PCM_Resistor_SMD_AKL:R_0402_1005Metric"
+			(at 309.372 100.33 90)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Datasheet" ""
+			(at 311.15 100.33 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Description" "Resistor"
+			(at 311.15 100.33 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "MPN" ""
+			(at 311.15 100.33 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "LCSC Part" "C25779"
+			(at 311.15 100.33 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(pin "2"
+			(uuid "30da4291-1fc8-466e-a51d-eab6e620f013")
+		)
+		(pin "1"
+			(uuid "4ac35173-6e3f-43e5-84f4-7402084052cd")
+		)
+		(instances
+			(project "SLCU"
+				(path "/f738e776-c49a-4f35-8deb-cc918068af7e/a73242b6-6ffd-4c9a-aac8-7624518f0cac"
+					(reference "R22")
+					(unit 1)
+				)
+			)
+		)
+	)
+	(symbol
 		(lib_id "PCM_Diode_Schottky_AKL:BAT54CDW")
 		(at 152.4 167.64 0)
 		(unit 2)
@@ -16837,7 +16029,7 @@
 	)
 	(symbol
 		(lib_id "Device:R")
-		(at 326.39 111.76 90)
+		(at 298.45 111.76 90)
 		(unit 1)
 		(body_style 1)
 		(exclude_from_sim no)
@@ -16847,7 +16039,7 @@
 		(dnp no)
 		(uuid "eddf5406-e752-430f-8248-9b283dfbc5ed")
 		(property "Reference" "R14"
-			(at 326.39 109.22 90)
+			(at 298.45 109.22 90)
 			(show_name no)
 			(do_not_autoplace no)
 			(effects
@@ -16857,7 +16049,7 @@
 			)
 		)
 		(property "Value" "2.7k"
-			(at 326.39 111.76 90)
+			(at 298.45 111.76 90)
 			(show_name no)
 			(do_not_autoplace no)
 			(effects
@@ -16867,7 +16059,7 @@
 			)
 		)
 		(property "Footprint" "Resistor_SMD:R_0603_1608Metric"
-			(at 326.39 113.538 90)
+			(at 298.45 113.538 90)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -16878,7 +16070,7 @@
 			)
 		)
 		(property "Datasheet" ""
-			(at 326.39 111.76 0)
+			(at 298.45 111.76 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -16889,7 +16081,7 @@
 			)
 		)
 		(property "Description" "Resistor"
-			(at 326.39 111.76 0)
+			(at 298.45 111.76 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -16900,7 +16092,7 @@
 			)
 		)
 		(property "MPN" ""
-			(at 326.39 111.76 0)
+			(at 298.45 111.76 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -16911,7 +16103,7 @@
 			)
 		)
 		(property "LCSC Part" "C13167"
-			(at 326.39 111.76 0)
+			(at 298.45 111.76 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -17582,6 +16774,111 @@
 				(path "/f738e776-c49a-4f35-8deb-cc918068af7e/a73242b6-6ffd-4c9a-aac8-7624518f0cac"
 					(reference "RN8")
 					(unit 2)
+				)
+			)
+		)
+	)
+	(symbol
+		(lib_id "PCM_Transistor_MOSFET_AKL:Si2307CDS")
+		(at 264.16 116.84 90)
+		(unit 1)
+		(body_style 1)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(in_pos_files yes)
+		(dnp no)
+		(fields_autoplaced yes)
+		(uuid "f8ffa9b5-a5b5-469d-9103-81729dc5ab97")
+		(property "Reference" "Q4"
+			(at 264.16 107.95 90)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Value" "Si2307CDS"
+			(at 264.16 110.49 90)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Footprint" "Package_TO_SOT_SMD:SOT-23"
+			(at 266.7 111.76 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Datasheet" "https://www.tme.eu/Document/479be6117a64744fd57fecc1e177109f/SI2307CDS-T1-GE3.pdf"
+			(at 264.16 116.84 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Description" "SOT-23 P-MOSFET enchancement mode transistor, 30V, 3.5A, 1.8W, Alternate KiCAD Library"
+			(at 264.16 116.84 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "MPN" ""
+			(at 264.16 116.84 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "LCSC Part" ""
+			(at 264.16 116.84 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(pin "1"
+			(uuid "39ad6322-b122-4dbf-af3f-cbe68dca2318")
+		)
+		(pin "3"
+			(uuid "4723c698-592a-4d8e-a8c7-7887b4bf6437")
+		)
+		(pin "2"
+			(uuid "573d2514-bed0-437f-a661-9a85277e9198")
+		)
+		(instances
+			(project "SLCU"
+				(path "/f738e776-c49a-4f35-8deb-cc918068af7e/a73242b6-6ffd-4c9a-aac8-7624518f0cac"
+					(reference "Q4")
+					(unit 1)
 				)
 			)
 		)

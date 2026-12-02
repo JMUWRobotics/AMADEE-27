@@ -6,8 +6,8 @@
 	(paper "A4")
 	(title_block
 		(title "SLCU (Stack Light Control Unit)")
-		(date "2026-11-23")
-		(rev "4.1")
+		(date "2026-12-01")
+		(rev "4.2")
 		(company "JMU Würzburg")
 		(comment 1 "Nico Schubert")
 	)
