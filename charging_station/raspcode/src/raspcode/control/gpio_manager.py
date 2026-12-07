@@ -1,9 +1,19 @@
-import asyncio
+import contextlib
+import logging
+from enum import IntEnum
+from typing import Dict
 
 import RPi.GPIO as GPIO
-from typing import Dict
-from enum import IntEnum
-import logging
+
+from raspcode.control.watchdog_gpio import (
+    DEFAULT_HEARTBEAT_TIMEOUT_S,
+    ENABLE_PULSE_WIDTH,
+    PING_INTERVAL,
+    PULSE_WIDTH,
+    WATCHDOG_ENABLE_PIN,
+    WATCHDOG_PING_PIN,
+    HardwareWatchdog,
+)
 from raspcode.core.system_state import State  # was: from state_machine import State (circular import)
 logger = logging.getLogger(__name__)
 light_state_dict: Dict[State, tuple] = {
@@ -41,12 +51,22 @@ class GPIOManager:
         self.red_flashing = int(config.get("red_flashing", 5))
         self.yellow_continoues = int(config.get("yellow_continoues", 0))
         self.yellow_flashing = int(config.get("yellow_flashing", 1))
-        self.watchdog_enable_pin = int(config.get("watchdog_enable_pin", 18))
-        self.watchdog_ping = int(config.get("watchdog_ping", 27))
+        self.watchdog_enable_pin = int(config.get("watchdog_enable_pin", WATCHDOG_ENABLE_PIN))
+        self.watchdog_ping = int(config.get("watchdog_ping", WATCHDOG_PING_PIN))
+        self.watchdog_enabled = bool(config.get("watchdog_enabled", True))
 
-        self.switches = [(d["dpm_address"],d["gpio_pin"]) for d in devices]
+        self.switches = [(d["dpm_address"], d["gpio_pin"]) for d in devices]
         self._last_light_state: tuple | None = None
         self.setup_gpio()
+        self.watchdog = HardwareWatchdog(
+            enable_pin=self.watchdog_enable_pin,
+            ping_pin=self.watchdog_ping,
+            ping_interval_s=float(config.get("watchdog_ping_interval_s", PING_INTERVAL)),
+            pulse_width_s=float(config.get("watchdog_pulse_width_s", PULSE_WIDTH)),
+            enable_pulse_width_s=float(config.get("watchdog_enable_pulse_s", ENABLE_PULSE_WIDTH)),
+            heartbeat_timeout_s=float(config.get("watchdog_heartbeat_timeout_s", DEFAULT_HEARTBEAT_TIMEOUT_S)),
+            setup_pins=False,
+        )
 
     def setup_gpio(self) -> None:
         # Every library that touches the pins (MFRC522 included) must use the same numbering.
@@ -64,8 +84,8 @@ class GPIOManager:
         GPIO.setup(self.yellow_flashing, GPIO.OUT)
         for addr, pin in self.switches:
             GPIO.setup(pin, GPIO.IN)
-        GPIO.setup(self.watchdog_enable_pin, GPIO.OUT)
-        GPIO.setup(self.watchdog_ping, GPIO.OUT)
+        GPIO.setup(self.watchdog_enable_pin, GPIO.OUT, initial=GPIO.LOW)
+        GPIO.setup(self.watchdog_ping, GPIO.OUT, initial=GPIO.LOW)
         logger.info(
             "GPIO configured (BCM): power_supply_pin=%d, mppt_pin=%d, adapter_switches=%s",
             self.power_supply_pin,
@@ -129,11 +149,31 @@ class GPIOManager:
         GPIO.output(self.yellow_continoues, GPIO.HIGH if yellow_state != LightState.OFF else GPIO.LOW)
         GPIO.output(self.yellow_flashing, GPIO.HIGH if yellow_state == LightState.FLASHING else GPIO.LOW)
 
+    def start_watchdog(self) -> None:
+        """Arm the external hardware watchdog and start the supervised ping thread."""
+        if not self.watchdog_enabled:
+            logger.info("Hardware watchdog is disabled in config (watchdog_enabled=false).")
+            return
+        self.watchdog.start()
+
     def enable_watchdog(self) -> None:
-        """Enable the watchdog by setting the enable pin high."""
-        GPIO.output(self.watchdog_enable_pin, GPIO.HIGH)  
-        asyncio.sleep(0.1)  # Short delay to ensure the watchdog is enabled
-        GPIO.output(self.watchdog_enable_pin, GPIO.LOW)
+        """Alias for ``start_watchdog()``."""
+        self.start_watchdog()
+
+    def watchdog_heartbeat(self) -> None:
+        """Refresh the software liveness timestamp for the hardware watchdog."""
+        if self.watchdog_enabled:
+            self.watchdog.heartbeat()
+
+    def stop_watchdog(self) -> None:
+        """Stop the hardware watchdog ping thread."""
+        self.watchdog.stop()
+
+    def cleanup(self) -> None:
+        """Stop the hardware watchdog ping thread first, then release GPIO handles."""
+        self.stop_watchdog()
+        with contextlib.suppress(Exception):
+            GPIO.cleanup()
 
     def read_switches(self) -> Dict[int, bool]:
         """Read the state of all switches and return a dictionary mapping address to state (True for closed, False for open)."""

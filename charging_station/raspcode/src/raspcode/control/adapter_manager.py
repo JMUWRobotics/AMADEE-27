@@ -147,6 +147,9 @@ class AdapterManager:
         adapter_transforms: Optional[Sequence[Sequence[float]]] = None,
         tolerance: float = 0.01,
         limit_margin: float = 0.05,
+        limit_settling_time_s: float = 5.0,
+        pilot_settling_time_s: float = 1.0,
+        contact_confirm_delay_s: float = 0.15,
         max_setpoint_attempts: int = 3,
         error_retry_s: float = 10.0,
     ) -> None:
@@ -165,6 +168,12 @@ class AdapterManager:
             raise ValueError("tolerance must be finite and in [0, 1)")
         if not math.isfinite(limit_margin) or limit_margin < 0:
             raise ValueError("limit_margin must be finite and non-negative")
+        if not math.isfinite(limit_settling_time_s) or limit_settling_time_s < 0:
+            raise ValueError("limit_settling_time_s must be finite and non-negative")
+        if not math.isfinite(pilot_settling_time_s) or pilot_settling_time_s < 0:
+            raise ValueError("pilot_settling_time_s must be finite and non-negative")
+        if not math.isfinite(contact_confirm_delay_s) or contact_confirm_delay_s < 0:
+            raise ValueError("contact_confirm_delay_s must be finite and non-negative")
         if max_setpoint_attempts < 1 or not math.isfinite(error_retry_s) or error_retry_s < 0:
             raise ValueError("invalid state-machine timing / retry parameter")
 
@@ -191,6 +200,9 @@ class AdapterManager:
         self.stale_time = dpm_stale_time
         self.tolerance = tolerance
         self.limit_margin = limit_margin
+        self.limit_settling_time_s = float(limit_settling_time_s)
+        self.pilot_settling_time_s = float(pilot_settling_time_s)
+        self.contact_confirm_delay_s = float(contact_confirm_delay_s)
         self.max_setpoint_attempts = max_setpoint_attempts
         self.error_retry_s = error_retry_s
 
@@ -214,6 +226,7 @@ class AdapterManager:
         # state-machine bookkeeping
         self._attempts = 0
         self._pilot_since: float = 0.0
+        self._limit_violation_since: Optional[float] = None
         self._paused_from_charging: bool = False
         self._error_since = 0.0
         self._output_off_confirmed = False
@@ -309,7 +322,7 @@ class AdapterManager:
                 api.set_output(False)
                 api.set_power_on_default(False)
                 api.set_fast_discharge(False)
-                api.set_voltage_and_current(self.dpm_max_voltage, 0)
+                api.set_voltage_and_current(0.0, 0.0)
                 if not self._defaults_saved:
                     api.save_settings(SaveSlot.M0)
                     self._defaults_saved = True
@@ -349,9 +362,9 @@ class AdapterManager:
 
         def _apply() -> None:
             with self.dpm_device.api as api:
-                if not enabled:
-                    api.set_voltage_and_current(self.dpm_max_voltage, 0)
                 api.set_output(enabled)
+                if not enabled:
+                    api.set_voltage_and_current(0.0, 0.0)
 
         await self._run_blocking(_apply, self._dpm_lock)
         logger.info("%s: output %s", self.name, "ON" if enabled else "OFF")
@@ -417,6 +430,79 @@ class AdapterManager:
             and s.current_measured <= s.current_set * (1 + self.limit_margin) + _I_RESOLUTION
         )
 
+    def output_within_hardware_limits(self) -> bool:
+        """True if the measured output does not exceed the adapter's hard hardware limits."""
+        s = self.dpm_device.state
+        if None in (s.voltage_measured, s.current_measured):
+            return False
+        if s.voltage_measured < 0 or s.current_measured < -_I_RESOLUTION:
+            return False
+        return (
+            s.voltage_measured <= self.dpm_max_voltage * (1 + self.limit_margin) + _V_RESOLUTION
+            and s.current_measured <= self.dpm_max_current * (1 + self.limit_margin) + _I_RESOLUTION
+        )
+
+    def _check_output_limits(self, mode: str) -> None:
+        """Supervise measured output against hardware limits (immediate) and set-points (with settling time)."""
+        s = self.dpm_device.state
+        if not self.output_within_hardware_limits():
+            raise AdapterError(
+                f"measured {mode} output ({s.voltage_measured} V / {s.current_measured} A) exceeds hardware limits"
+            )
+
+        if self.output_within_limits():
+            if self._limit_violation_since is not None:
+                elapsed = time.monotonic() - self._limit_violation_since
+                logger.info(
+                    "%s: measured %s output settled back within limits (%.2f V / %.3f A) after %.1f s",
+                    self.name,
+                    mode,
+                    s.voltage_measured,
+                    s.current_measured,
+                    elapsed,
+                )
+                self._limit_violation_since = None
+            return
+
+        if self.limit_settling_time_s <= 0:
+            raise AdapterError(
+                f"measured {mode} output ({s.voltage_measured} V / {s.current_measured} A) exceeds limits"
+            )
+
+        now = time.monotonic()
+        if self._limit_violation_since is None:
+            self._limit_violation_since = now
+            logger.warning(
+                "%s: measured %s output (%.2f V / %.3f A) exceeds set-points (%.2f V / %.3f A); "
+                "allowing up to %.1f s settling time",
+                self.name,
+                mode,
+                s.voltage_measured,
+                s.current_measured,
+                s.voltage_set,
+                s.current_set,
+                self.limit_settling_time_s,
+            )
+            return
+
+        elapsed = now - self._limit_violation_since
+        if elapsed < self.limit_settling_time_s:
+            logger.debug(
+                "%s: waiting for %s output to settle (%.2f V / %.3f A, %.1f/%.1f s)",
+                self.name,
+                mode,
+                s.voltage_measured,
+                s.current_measured,
+                elapsed,
+                self.limit_settling_time_s,
+            )
+            return
+
+        raise AdapterError(
+            f"measured {mode} output ({s.voltage_measured} V / {s.current_measured} A) "
+            f"exceeded limits for {elapsed:.1f} s (settling time {self.limit_settling_time_s:.1f} s)"
+        )
+
     # ------------------------------------------------------------------ Protocol Control API (for CommManager)
 
     async def _enter_pilot_locked(
@@ -436,6 +522,7 @@ class AdapterManager:
         self._set_current = pilot_current
         self._allocated_power_w = None
         self._pilot_since = time.monotonic()
+        self._limit_violation_since = None
         if reason:
             logger.warning(
                 "%s: switched to PILOT mode (%.2f V / %.3f A) - %s",
@@ -473,27 +560,85 @@ class AdapterManager:
                 await self._hard_fail_safe()
                 raise
 
+    def _sample_shows_contact(self, threshold: float) -> bool:
+        """True iff cached DPM telemetry shows active output, settled voltage, and pilot current >= threshold."""
+        s = self.dpm_device.state
+        if s.current_measured is None or s.voltage_measured is None:
+            return False
+        if not s.output_enabled:
+            return False
+        v_ref = s.voltage_set if s.voltage_set is not None else self._set_voltage
+        if v_ref <= 0:
+            return False
+        max_v = v_ref * (1 + self.limit_margin) + _V_RESOLUTION
+        if not (0 <= s.voltage_measured <= max_v):
+            return False
+        return s.current_measured >= threshold
+
     async def check_rover_connected(self, current_threshold_a: Optional[float] = None) -> bool:
         """Verify physical electrical contact with the rover while in PILOT mode.
 
-        When a battery (< V_set) touches the contacts at pilot_current_a, pilot current flows
-        (either regulation_mode enters CC or measured current exceeds threshold).
+        Waits for the PILOT turn-on capacitor-charging transient to settle, then verifies
+        across two consecutive samples that the output is enabled, measured voltage is
+        within settled set-point bounds, and measured pilot current exceeds ``threshold``.
         """
+        if self.state is not AdapterState.PILOT:
+            logger.info("%s: contact check rejected (adapter state=%s, expected PILOT)", self.name, self.state.name)
+            return False
+
+        if self.pilot_settling_time_s > 0 and self._pilot_since > 0:
+            remaining = self.pilot_settling_time_s - (time.monotonic() - self._pilot_since)
+            if remaining > 0:
+                await asyncio.sleep(remaining)
+
         async with self._busy:
-            if not await self.read_dpm_state():
+            if self.state is not AdapterState.PILOT:
                 return False
-            s = self.dpm_device.state
-            if s.current_measured is None or s.voltage_measured is None:
-                return False
+            if self.pilot_settling_time_s > 0 and self._pilot_since > 0:
+                remaining = self.pilot_settling_time_s - (time.monotonic() - self._pilot_since)
+                if remaining > 0:
+                    await asyncio.sleep(remaining)
+
             threshold = (
                 min(0.02, 0.2 * self.pilot_current_a)
                 if current_threshold_a is None
                 else float(current_threshold_a)
             )
-            return (
-                s.regulation_mode is RegulationMode.CC
-                or s.current_measured >= threshold
+
+            if not await self.read_dpm_state():
+                return False
+            first_ok = self._sample_shows_contact(threshold)
+            s = self.dpm_device.state
+            if not first_ok:
+                logger.info(
+                    "%s: contact check -> connected=False (V=%s V, I=%s A, threshold=%.3f A, out=%s, mode=%s)",
+                    self.name,
+                    f"{s.voltage_measured:.2f}" if s.voltage_measured is not None else "None",
+                    f"{s.current_measured:.3f}" if s.current_measured is not None else "None",
+                    threshold,
+                    s.output_enabled,
+                    s.regulation_mode.name if s.regulation_mode is not None else "None",
+                )
+                return False
+
+            if self.contact_confirm_delay_s > 0:
+                await asyncio.sleep(self.contact_confirm_delay_s)
+                if self.state is not AdapterState.PILOT or not await self.read_dpm_state():
+                    return False
+
+            connected = self._sample_shows_contact(threshold)
+            s = self.dpm_device.state
+            logger.info(
+                "%s: contact check -> connected=%s (V=%s V, I=%s A, threshold=%.3f A, out=%s, mode=%s)",
+                self.name,
+                connected,
+                f"{s.voltage_measured:.2f}" if s.voltage_measured is not None else "None",
+                f"{s.current_measured:.3f}" if s.current_measured is not None else "None",
+                threshold,
+                s.output_enabled,
+                s.regulation_mode.name if s.regulation_mode is not None else "None",
             )
+            return connected
 
     async def start_charging(self, source: str = "comm") -> None:
         """Transition from PILOT (or IDLE) into power-allocated CHARGING (Phase 2)."""
@@ -547,6 +692,7 @@ class AdapterManager:
         if new_state is not self.state:
             logger.info("%s: %s -> %s", self.name, self.state.name, new_state.name)
             self.state = new_state
+            self._limit_violation_since = None
 
     def _enter_error(self, output_off: bool = False) -> None:
         self._error_since = time.monotonic()
@@ -683,21 +829,7 @@ class AdapterManager:
             return
         if None in (s.voltage_set, s.current_set, s.voltage_measured, s.current_measured):
             return
-        # Allow 1.5s for output current to slew down when throttling from full charge to pilot_current_a
-        settling = (time.monotonic() - self._pilot_since) < 1.5
-        if settling:
-            if (
-                s.voltage_measured > s.voltage_set * (1 + self.limit_margin) + _V_RESOLUTION
-                or s.current_measured > self.dpm_max_current * (1 + self.limit_margin)
-            ):
-                raise AdapterError(
-                    f"measured pilot output ({s.voltage_measured} V / {s.current_measured} A) exceeds hardware limits"
-                )
-            return
-        if not self.output_within_limits():
-            raise AdapterError(
-                f"measured pilot output ({s.voltage_measured} V / {s.current_measured} A) exceeds limits"
-            )
+        self._check_output_limits("pilot")
 
     async def _step_requesting(self, allow_start: bool) -> None:
         req = self._require_request()
@@ -785,10 +917,11 @@ class AdapterManager:
             raise AdapterError(f"no fresh DPM data for more than {self.stale_time} s")
         if not s.output_enabled:
             raise AdapterError("DPM output switched off unexpectedly (protection tripped?)")
-        if not self.output_within_limits():
+        if None in (s.voltage_set, s.current_set, s.voltage_measured, s.current_measured):
             raise AdapterError(
-                f"measured output ({s.voltage_measured} V / {s.current_measured} A) exceeds the programmed limits"
+                f"measured charging output ({s.voltage_measured} V / {s.current_measured} A) is incomplete"
             )
+        self._check_output_limits("charging")
 
     async def _step_error(self) -> None:
         if not self._output_off_confirmed:

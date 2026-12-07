@@ -3,7 +3,7 @@ import logging
 import time
 from typing import Any, Dict, List, Optional
 from raspcode.drivers.comm_interface import CommInterface, ProtocolHandler, SlotPhase
-from raspcode.control.adapter_manager import RequestedValues
+from raspcode.control.adapter_manager import RequestedValues, TagDataError
 from raspcode.control.rfid_manager import RFID_manager
 
 logger = logging.getLogger(__name__)
@@ -25,13 +25,41 @@ class NfcInterface(CommInterface):
         self._docking_interval = docking_interval_s
         self._undock_interval = undock_interval_s
         self._task: Optional[asyncio.Task[None]] = None
-        self._slot_waiting: Dict[int, float] = {}  # slot_id -> time.monotonic() when timer started
-        self._slot_rover: Dict[int, str] = {}      # slot_id -> rover_id currently on this slot
-        self._tag_present: Dict[int, bool] = {}    # slot_id -> True while tag is held in field (edge detection)
+        self._dock_waiting: Dict[int, float] = {}    # slot_id -> monotonic timestamp for NFC-owned RESERVED docking check
+        self._undock_waiting: Dict[int, float] = {}  # slot_id -> monotonic timestamp for NFC-initiated COMPLETE undock
+        self._slot_rover: Dict[int, str] = {}        # slot_id -> rover_id currently managed by NFC on this slot
+        self._tag_present: Dict[int, bool] = {}      # slot_id -> True while tag is held in field (edge detection)
 
     @property
     def name(self) -> str:
         return "nfc"
+
+    def set_slot_status(self, slot_id: int, state: str, rover_id: Optional[str] = None) -> None:
+        """Synchronously clear stale NFC timers whenever CommManager transitions a slot phase."""
+        slot_id = int(slot_id)
+        if state != "reserved":
+            self._dock_waiting.pop(slot_id, None)
+        if state != "completed":
+            self._undock_waiting.pop(slot_id, None)
+        if state == "free":
+            self._slot_rover.pop(slot_id, None)
+
+    def arm_undock_timer(self, slot_id: int, rover_id: Optional[str] = None) -> None:
+        """Arm the 20 s NFC undock timer for an NFC-stopped or pure-NFC COMPLETE session."""
+        slot_id = int(slot_id)
+        if rover_id:
+            self._slot_rover[slot_id] = str(rover_id)
+        if slot_id not in self._undock_waiting:
+            self._undock_waiting[slot_id] = time.monotonic()
+
+    def _sync_slot_timers(self, slot_id: int, current_state: Optional[SlotPhase]) -> None:
+        """Ensure phase-specific timers cannot leak across external phase transitions."""
+        if current_state != SlotPhase.RESERVED:
+            self._dock_waiting.pop(slot_id, None)
+        if current_state != SlotPhase.COMPLETE:
+            self._undock_waiting.pop(slot_id, None)
+        if current_state == SlotPhase.UNDOCKED:
+            self._slot_rover.pop(slot_id, None)
 
     async def start(self, handler: ProtocolHandler) -> None:
         logger.info(
@@ -56,19 +84,23 @@ class NfcInterface(CommInterface):
             for reader in self._readers:
                 slot_id = reader.rfid_address
                 tag_result = await reader.read_rfid()
+                current_state = self.adapter_states.get(slot_id)
+                self._sync_slot_timers(slot_id, current_state)
 
                 if tag_result is not None:
                     # Rising-edge detection: only trigger once per tag tap
                     if not self._tag_present.get(slot_id, False):
                         self._tag_present[slot_id] = True
-                        values = (
-                            tag_result
-                            if isinstance(tag_result, RequestedValues)
-                            else RequestedValues.from_bytes(tag_result)
-                        )
+                        try:
+                            values = (
+                                tag_result
+                                if isinstance(tag_result, RequestedValues)
+                                else RequestedValues.from_bytes(tag_result)
+                            )
+                        except (TagDataError, ValueError) as exc:
+                            logger.warning("[NFC] Invalid tag data on slot %d: %s", slot_id, exc)
+                            continue
                         rover_id = str(values.robot_id)
-                        self._slot_rover[slot_id] = rover_id
-                        current_state = self.adapter_states.get(slot_id)
                         logger.info(
                             "[NFC] Tag detected on slot %d (rover=%s, slot_phase=%s)",
                             slot_id,
@@ -77,14 +109,16 @@ class NfcInterface(CommInterface):
                         )
 
                         if current_state == SlotPhase.CHARGING:
-                            # Initiate Undocking (Phase 3: Beenden)
-                            await handler.initiate_charge_complete(
+                            # Initiate Undocking (Phase 3: Beenden via physical NFC tag tap)
+                            self._slot_rover[slot_id] = rover_id
+                            ok = await handler.initiate_charge_complete(
                                 interface=self,
                                 rover_id=rover_id,
                                 slot_id=slot_id,
                                 reason="nfc_complete",
                             )
-                            self._slot_waiting[slot_id] = time.monotonic()
+                            if ok:
+                                self.arm_undock_timer(slot_id)
                             continue
 
                         if current_state == SlotPhase.UNDOCKED:
@@ -96,14 +130,18 @@ class NfcInterface(CommInterface):
                                 slot_id=slot_id,
                             )
                             if accepted:
-                                self._slot_waiting[slot_id] = time.monotonic()
+                                self._slot_rover[slot_id] = rover_id
+                                self._dock_waiting[slot_id] = time.monotonic()
                             continue
                 else:
                     self._tag_present[slot_id] = False
 
-                # Phase 2: Check docking connection after docking_interval_s in RESERVED
-                if self.adapter_states.get(slot_id) == SlotPhase.RESERVED:
-                    waiting_since = self._slot_waiting.get(slot_id)
+                current_state = self.adapter_states.get(slot_id)
+                self._sync_slot_timers(slot_id, current_state)
+
+                # Phase 2: Check docking connection after docking_interval_s ONLY for NFC-owned reservations
+                if current_state == SlotPhase.RESERVED:
+                    waiting_since = self._dock_waiting.get(slot_id)
                     if waiting_since is not None and (time.monotonic() - waiting_since > self._docking_interval):
                         rover_id = self._slot_rover.get(slot_id, "")
                         logger.info("[NFC] Docking timer elapsed on slot %d (rover %s) -> checking contact", slot_id, rover_id)
@@ -112,19 +150,16 @@ class NfcInterface(CommInterface):
                             rover_id=rover_id,
                             slot_id=slot_id,
                         )
-                        if connected or self.adapter_states.get(slot_id) == SlotPhase.CHARGING:
-                            self._slot_waiting.pop(slot_id, None)
+                        if connected or self.adapter_states.get(slot_id) != SlotPhase.RESERVED:
+                            self._dock_waiting.pop(slot_id, None)
                         else:
                             # No connection yet -> restart 20s timer for next check loop
-                            self._slot_waiting[slot_id] = time.monotonic()
+                            self._dock_waiting[slot_id] = time.monotonic()
 
-                # Phase 4: Finish undocking and disable port after undock_interval_s in COMPLETE
-                if self.adapter_states.get(slot_id) == SlotPhase.COMPLETE:
-                    # Also start timer if session entered COMPLETE externally (e.g. station fault)
-                    if slot_id not in self._slot_waiting:
-                        self._slot_waiting[slot_id] = time.monotonic()
-                    waiting_since = self._slot_waiting[slot_id]
-                    if time.monotonic() - waiting_since > self._undock_interval:
+                # Phase 4: Finish undocking after undock_interval_s ONLY for NFC-initiated / pure-NFC COMPLETE
+                elif current_state == SlotPhase.COMPLETE:
+                    waiting_since = self._undock_waiting.get(slot_id)
+                    if waiting_since is not None and (time.monotonic() - waiting_since > self._undock_interval):
                         rover_id = self._slot_rover.get(slot_id, "")
                         logger.info("[NFC] Undock timer elapsed on slot %d (rover %s) -> completing undock", slot_id, rover_id)
                         await handler.rover_undocking_complete(
@@ -133,7 +168,7 @@ class NfcInterface(CommInterface):
                             slot_id=slot_id,
                             reason="nfc_complete_timeout",
                         )
-                        self._slot_waiting.pop(slot_id, None)
+                        self._undock_waiting.pop(slot_id, None)
                         self._slot_rover.pop(slot_id, None)
 
     # --- Outbound methods required by CommInterface ---

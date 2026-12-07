@@ -73,6 +73,7 @@ def load_system_config(
         raise ValueError(f"duplicate mfrc_chip_select in config: {chip_selects}")
 
     pilot_current_a = float(dpm_config.get("pilot_current_a", 0.1))
+    dpm_settling_time = float(dpm_config.get("dpm_settling_time", 5.0))
     nfc_enabled = bool(config.get("comm", {}).get("nfc_fallback", True))
 
     # One lock per physical bus, shared by all devices on it
@@ -94,6 +95,7 @@ def load_system_config(
                 dpm_max_voltage=dev.get("dpm_max_voltage", dpm_config["dpm_max_voltage"]),
                 dpm_max_current=dev.get("dpm_max_current", dpm_config["dpm_max_current"]),
                 pilot_current_a=float(dev.get("pilot_current_a", pilot_current_a)),
+                limit_settling_time_s=float(dev.get("dpm_settling_time", dpm_settling_time)),
                 aruco_ids=dev.get("aruco_ids"),
                 adapter_transforms=dev.get("adapter_transforms"),
                 dpm_lock=dpm_lock,
@@ -194,7 +196,7 @@ class EnergyManager:
             logger.info("All station hardware initialised successfully.")
         return ok
 
-    async def shutdown(self) -> None:
+    async def shutdown(self, cleanup_gpio: bool = True) -> None:
         """Switch every output off and release all hardware."""
         await asyncio.gather(
             *(adp.shutdown() for adp in self.adapters),
@@ -203,8 +205,9 @@ class EnergyManager:
         )
         if self.power_selector_state == PowerSelectorState.MPPT:
             self.mppt.stop()
-        with contextlib.suppress(Exception):
-            GPIO.cleanup()
+        if cleanup_gpio:
+            with contextlib.suppress(Exception):
+                GPIO.cleanup()
         logger.info("Shutdown complete")
 
     # ------------------------------------------------------------------ control loop

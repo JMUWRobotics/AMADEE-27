@@ -51,8 +51,11 @@ class StateMachine:
             if self.state == State.BOOT:
                 await self._handle_boot()
             while self._running:
+                if self.gpio_manager is not None:
+                    self.gpio_manager.watchdog_heartbeat()
                 await asyncio.sleep(self.poll_interval_s)
                 if self.gpio_manager is not None:
+                    self.gpio_manager.watchdog_heartbeat()
                     self.gpio_manager.set_light(self.state)
                 try:
                     if self.energy_manager is not None:
@@ -91,6 +94,8 @@ class StateMachine:
         """Close the charging protocol first, then shut down the hardware."""
         logger.info("Executing station shutdown sequence...")
         self._running = False
+        if self.gpio_manager is not None:
+            self.gpio_manager.watchdog_heartbeat()
         if self.comm is not None:
             try:
                 await self.comm.stop()
@@ -98,9 +103,14 @@ class StateMachine:
                 logger.critical("Could not stop the charging protocol cleanly", exc_info=True)
         if self.energy_manager is not None:
             try:
-                await self.energy_manager.shutdown()
+                await self.energy_manager.shutdown(cleanup_gpio=self.gpio_manager is None)
             except Exception:
                 logger.critical("Could not shut down the energy manager cleanly", exc_info=True)
+        if self.gpio_manager is not None:
+            try:
+                self.gpio_manager.cleanup()
+            except Exception:
+                logger.critical("Could not stop the hardware watchdog cleanly", exc_info=True)
         logger.info("Station shutdown sequence finished.")
 
     async def _handle_boot(self) -> None:
@@ -108,6 +118,9 @@ class StateMachine:
         try:
             with open(self.config_file, "r", encoding="utf-8") as f:
                 self.config = yaml.safe_load(f)
+
+            if self.config and "poll_interval_s" in self.config:
+                self.poll_interval_s = float(self.config["poll_interval_s"])
 
             self.gpio_manager = GPIOManager(config=self.config)
             power_selector_state = self.gpio_manager.read_power_selector_state()
@@ -128,6 +141,13 @@ class StateMachine:
         except Exception as exc:
             logger.error("Boot failure: %s", exc, exc_info=True)
             self._set_state(State.FAULT, f"boot exception: {exc}")
+
+        if self.gpio_manager is not None:
+            try:
+                self.gpio_manager.start_watchdog()
+            except Exception as exc:
+                logger.error("Failed to start hardware watchdog: %s", exc, exc_info=True)
+                self._set_state(State.FAULT, f"watchdog start exception: {exc}")
 
     async def _start_comm(self) -> None:
         """Start the charging protocol. Fail closed: once configured, no charge without it."""

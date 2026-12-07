@@ -82,6 +82,8 @@ class CommConfig:
     connect_retry_after_s: float = 5.0
     reject_retry_after_s: float = 30.0
     reservation_timeout_s: float = 300.0
+    reservation_warning_before_s: float = 60.0
+    complete_timeout_s: float = 300.0
     min_charge_power_w: float = 20.0
     # NFC fallback settings
     nfc_fallback: bool = True
@@ -127,6 +129,8 @@ class CommConfig:
             "connect_retry_after_s",
             "reject_retry_after_s",
             "reservation_timeout_s",
+            "reservation_warning_before_s",
+            "complete_timeout_s",
         ):
             value = getattr(self, name)
             if (
@@ -174,6 +178,9 @@ class ActiveSession:
     values: RequestedValues
     state: SlotPhase = SlotPhase.RESERVED
     reserved_since: float = field(default_factory=time.monotonic)
+    reservation_warning_sent: bool = False
+    completed_since: Optional[float] = None
+    complete_source: Optional[str] = None
     last_heartbeat: float = field(default_factory=time.monotonic)
     interfaces: Dict[str, CommInterface] = field(default_factory=dict)
 
@@ -299,18 +306,67 @@ class CommManager(ProtocolHandler):
                 await self._abort_session(session, reason="adapter_fault")
                 continue
 
+            if session.state == SlotPhase.RESERVED and self.cfg.reservation_timeout_s > 0:
+                elapsed = now - session.reserved_since
+                remaining = self.cfg.reservation_timeout_s - elapsed
+                if remaining <= 0:
+                    logger.warning(
+                        "Reservation timed out after %.1f s with no connection in PILOT mode "
+                        "for rover %s on slot %d -> disabling port and releasing slot",
+                        self.cfg.reservation_timeout_s,
+                        session.rover_id,
+                        session.slot_id,
+                    )
+                    await self._abort_session(session, reason="reservation_timeout")
+                elif self.cfg.reservation_warning_before_s > 0 and not session.reservation_warning_sent:
+                    warning_lead = (
+                        self.cfg.reservation_warning_before_s
+                        if self.cfg.reservation_warning_before_s < self.cfg.reservation_timeout_s
+                        else self.cfg.reservation_timeout_s * 0.5
+                    )
+                    if remaining <= warning_lead:
+                        session.reservation_warning_sent = True
+                        logger.warning(
+                            "No connection detected in PILOT mode for %.0f s on slot %d (rover %s) - "
+                            "charging station will disable the port in %.0f s if no connection is established",
+                            elapsed,
+                            session.slot_id,
+                            session.rover_id,
+                            remaining,
+                        )
+                        self._sync_external_status(
+                            session.slot_id,
+                            SlotPhase.RESERVED,
+                            session.rover_id,
+                            event=(
+                                f"{session.rover_id}: warning - no connection in PILOT mode on slot {session.slot_id}; "
+                                f"port will be disabled in {int(math.ceil(remaining))} s"
+                            ),
+                        )
+
             if (
-                session.state == SlotPhase.RESERVED
-                and self.cfg.reservation_timeout_s > 0
-                and (now - session.reserved_since) >= self.cfg.reservation_timeout_s
+                session.state == SlotPhase.COMPLETE
+                and self.cfg.complete_timeout_s > 0
+                and session.completed_since is not None
+                and (now - session.completed_since) >= self.cfg.complete_timeout_s
             ):
                 logger.warning(
-                    "Reservation timed out after %.1f s for rover %s on slot %d -> releasing slot",
-                    self.cfg.reservation_timeout_s,
+                    "Undocking timed out after %.1f s in COMPLETE (PILOT) mode for rover %s on slot %d "
+                    "-> disabling port and releasing slot",
+                    self.cfg.complete_timeout_s,
                     session.rover_id,
                     session.slot_id,
                 )
-                await self._abort_session(session, reason="reservation_timeout")
+                first_iface = next(iter(session.interfaces.values()), None)
+                if first_iface is not None:
+                    await self.rover_undocking_complete(
+                        interface=first_iface,
+                        rover_id=session.rover_id,
+                        slot_id=session.slot_id,
+                        reason="complete_timeout",
+                    )
+                else:
+                    await self._abort_session(session, reason="complete_timeout")
 
     async def _abort_session(self, session: ActiveSession, reason: str) -> None:
         logger.warning("Aborting session for rover %s on slot %d: %s", session.rover_id, session.slot_id, reason)
@@ -319,7 +375,8 @@ class CommManager(ProtocolHandler):
         except Exception:
             logger.critical("Failed to stop adapter %s during abort", session.adapter.name, exc_info=True)
         for iface in list(session.interfaces.values()):
-            await iface.throttle_power_undocking(session.rover_id, reason=reason)
+            if iface.name != "nfc":
+                await iface.throttle_power_undocking(session.rover_id, reason=reason)
         self.adapter_states[session.slot_id] = SlotPhase.UNDOCKED
         self.by_rover.pop(session.rover_id, None)
         self.by_slot.pop(session.slot_id, None)
@@ -622,6 +679,31 @@ class CommManager(ProtocolHandler):
             )
             return False
 
+        # Prevent NFC docking timers from hijacking or auto-docking a WiFi-reserved session
+        if interface.name == "nfc" and "nfc" not in session.interfaces:
+            logger.warning(
+                "[nfc] Docking complete ignored on slot %d: session for rover %s is not NFC-managed (interfaces=%s)",
+                session.slot_id,
+                session.rover_id,
+                list(session.interfaces.keys()),
+            )
+            return False
+
+        # Never re-enable full charging once the session has entered COMPLETE (undocking)
+        if session.state == SlotPhase.COMPLETE:
+            logger.warning(
+                "[%s] Docking complete ignored: session for rover %s on slot %d is already in COMPLETE",
+                interface.name,
+                session.rover_id,
+                session.slot_id,
+            )
+            await interface.successful_connection(
+                rover_id=session.rover_id,
+                slot_id=session.slot_id,
+                success=False,
+            )
+            return False
+
         session.interfaces[interface.name] = interface
         session.last_heartbeat = time.monotonic()
 
@@ -718,6 +800,10 @@ class CommManager(ProtocolHandler):
             reason,
         )
         session.interfaces[interface.name] = interface
+        if session.complete_source is None or interface.name == "nfc":
+            session.complete_source = interface.name
+        if session.completed_since is None:
+            session.completed_since = time.monotonic()
         session.state = SlotPhase.COMPLETE
         self.adapter_states[session.slot_id] = SlotPhase.COMPLETE
 
@@ -735,6 +821,14 @@ class CommManager(ProtocolHandler):
             session.rover_id,
             event=f"{session.rover_id}: completed on slot {session.slot_id} ({reason})",
         )
+
+        # Arm NFC 20 s undock timer ONLY when NFC explicitly stopped charging or no WiFi interface owns the session
+        if interface.name == "nfc" or ("nfc" in session.interfaces and "wifi" not in session.interfaces):
+            nfc_iface = session.interfaces.get("nfc")
+            arm_fn = getattr(nfc_iface, "arm_undock_timer", None)
+            if callable(arm_fn):
+                arm_fn(session.slot_id, session.rover_id)
+
         for iface in list(session.interfaces.values()):
             await iface.throttle_power_undocking(session.rover_id, reason=reason)
 
@@ -757,6 +851,20 @@ class CommManager(ProtocolHandler):
                 interface.name,
                 rover_id,
                 slot_id,
+            )
+            return False
+
+        if (
+            interface.name == "nfc"
+            and reason == "nfc_complete_timeout"
+            and session.complete_source != "nfc"
+            and "wifi" in session.interfaces
+        ):
+            logger.warning(
+                "[nfc] Ignoring nfc_complete_timeout on slot %d: session for rover %s is WiFi-managed (complete_source=%s)",
+                session.slot_id,
+                session.rover_id,
+                session.complete_source,
             )
             return False
 
