@@ -844,6 +844,13 @@ class CommManager(ProtocolHandler):
         slot_id: Optional[int] = None,
         reason: str = "stop",
     ) -> bool:
+        logger.debug(
+            "[%s] Undocking complete received for rover %s on slot %s (reason=%s)",
+            interface.name,
+            rover_id,
+            slot_id,
+            reason,
+        )
         session = self._find_session(rover_id=rover_id, slot_id=slot_id, interface=interface)
         if session is None:
             logger.debug(
@@ -899,7 +906,14 @@ class CommManager(ProtocolHandler):
         interface: CommInterface,
         rover_id: Optional[str] = None,
         slot_id: Optional[int] = None,
+        reason: str = "cancel",
     ) -> bool:
+        logger.debug(
+            "[%s] Cancel received for rover %s on slot %s",
+            interface.name,
+            rover_id,
+            slot_id,
+        )
         session = self._find_session(rover_id=rover_id, slot_id=slot_id, interface=interface)
         if session is None:
             logger.warning(

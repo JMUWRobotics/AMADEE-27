@@ -11,7 +11,6 @@ from mfrc522 import MFRC522
 
 from raspcode.control.adapter_manager import (
     TAG_BLOCK_SIZE,
-    TAG_DATA_BLOCK,
     RequestedValues,
     TagDataError,
 )
@@ -21,6 +20,9 @@ logger = logging.getLogger(__name__)
 T = TypeVar("T")
 
 MFRC522_VERSIONS = (0x91, 0x92, 0x82)
+TAG_BLOCK_LOW = 8
+TAG_BLOCK_HIGH = 9
+DEFAULT_MIFARE_KEY = [0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF]
 
 
 class RFIDError(ValueError):
@@ -139,7 +141,24 @@ class RFID_manager:
 
     # ------------------------------------------------------------------ low-level RFID access
 
-    def _read_tag_sync(self) -> Optional[Sequence[int]]:
+    def _read_single_block_sync(
+        self,
+        mfrc: MFRC522,
+        uid: Sequence[int],
+        block_num: int,
+        key: list[int],
+    ) -> list[int]:
+        auth_status = mfrc.MFRC522_Auth(mfrc.PICC_AUTHENT1A, block_num, key, uid)
+        if auth_status != mfrc.MI_OK:
+            raise RFIDError(f"auth failed on block {block_num}")
+
+        block_data = mfrc.MFRC522_Read(block_num)
+        if not block_data or len(block_data) < TAG_BLOCK_SIZE:
+            raise RFIDError(f"block {block_num} returned too little data: {block_data!r}")
+
+        return list(block_data[:TAG_BLOCK_SIZE])
+
+    def _read_tag_sync(self) -> Optional[list[int]]:
         mfrc = self._mfrc
         if mfrc is None:
             raise RFIDError("RFID reader not initialised")
@@ -154,23 +173,26 @@ class RFID_manager:
 
         mfrc.MFRC522_SelectTag(uid)
         try:
-            data = mfrc.MFRC522_Read(TAG_DATA_BLOCK)
+            block8 = self._read_single_block_sync(
+                mfrc, uid, TAG_BLOCK_LOW, DEFAULT_MIFARE_KEY
+            )
+            block9 = self._read_single_block_sync(
+                mfrc, uid, TAG_BLOCK_HIGH, DEFAULT_MIFARE_KEY
+            )
         finally:
             mfrc.MFRC522_StopCrypto1()
 
-        if not data or len(data) < TAG_BLOCK_SIZE:
-            raise RFIDError(f"tag returned too little data: {data!r}")
-
-        return data
+        return block8 + block9
 
     async def read_rfid(self) -> Optional[RequestedValues]:
-        """Read and decode block 4 from the RFID tag, or return None if no valid tag is in field."""
+        """Read and decode blocks 8 and 9 from the RFID tag, or return None if no valid tag is in field."""
         try:
-            raw_data = await self._run_blocking(self._read_tag_sync, self._mfrc_lock)
+            raw_data = await self._run_blocking(self._read_tag_sync, self._mfrc_lock)          
             if raw_data is None:
                 self._last_rfid_problem = None
                 return None
-            values = RequestedValues.from_tag_bytes(raw_data)
+            logger.debug("%s: raw RFID data = %r", self.name, raw_data)
+            values = RequestedValues.from_tag_bytes(raw_data[:24])
         except (RFIDError, TagDataError, Exception) as exc:
             message = str(exc)
             if message != self._last_rfid_problem:  # don't repeat the same warning every tick

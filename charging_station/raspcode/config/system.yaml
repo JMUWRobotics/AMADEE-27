@@ -77,10 +77,11 @@ adapter:
       dpm_address: 10
       dpm_max_voltage: 60.0
       dpm_max_current: 24.0
-      mfrc_chip_select: 2
-      aruco_ids: [10]
+      mfrc_chip_select: 0
+      aruco_ids: [0, 1]
       adapter_transforms:
-        - [0.0, 0.0, 0.35, 0.0, 0.0, 0.0, 1.0]    # [x, y, z, qx, qy, qz, qw] zum Ladeadapter
+        - [0.30, 0.73, 0.0, 0.0, 0.0, 0.0, 1.0]
+        - [0.29, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0]    # [x, y, z, qx, qy, qz, qw] zum Ladeadapter
     - gpio_pin: 3
       dpm_address: 11
       dpm_max_voltage: 45.0
@@ -93,7 +94,7 @@ adapter:
       dpm_address: 12
       dpm_max_voltage: 45.0
       dpm_max_current: 24.0
-      mfrc_chip_select: 0
+      mfrc_chip_select: 2
       aruco_ids: [12]
       adapter_transforms:
         - [0.0, 0.0, 0.35, 0.0, 0.0, 0.0, 1.0]

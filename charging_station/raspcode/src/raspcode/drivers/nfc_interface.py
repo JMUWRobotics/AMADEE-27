@@ -100,29 +100,38 @@ class NfcInterface(CommInterface):
                         except (TagDataError, ValueError) as exc:
                             logger.warning("[NFC] Invalid tag data on slot %d: %s", slot_id, exc)
                             continue
-                        rover_id = str(values.robot_id)
+                        rover_id = values.robot_id
                         logger.info(
                             "[NFC] Tag detected on slot %d (rover=%s, slot_phase=%s)",
                             slot_id,
                             rover_id,
                             current_state.value if current_state else None,
                         )
-
-                        if current_state == SlotPhase.CHARGING:
-                            # Initiate Undocking (Phase 3: Beenden via physical NFC tag tap)
-                            self._slot_rover[slot_id] = rover_id
-                            ok = await handler.initiate_charge_complete(
-                                interface=self,
-                                rover_id=rover_id,
-                                slot_id=slot_id,
-                                reason="nfc_complete",
-                            )
-                            if ok:
-                                self.arm_undock_timer(slot_id)
+                        if current_state == SlotPhase.CHARGING and values.start == 0:
+                            if self._slot_rover.get(slot_id) == rover_id:
+                                logger.debug(
+                                    "[NFC] Tag tap on CHARGING slot %d (rover=%s) -> initiating undock",
+                                    slot_id,
+                                    rover_id,
+                                )
+                                ok = await handler.initiate_charge_complete(
+                                    interface=self,
+                                    rover_id=rover_id,
+                                    slot_id=slot_id,
+                                    reason="nfc_complete",
+                                )
+                                if ok:
+                                    self.arm_undock_timer(slot_id)
+                            else:
+                                logger.warning(
+                                    "[NFC] Ignoring stop tap on CHARGING slot %d from rover=%s (owner=%s)",
+                                    slot_id,
+                                    rover_id,
+                                    self._slot_rover.get(slot_id),
+                                )
                             continue
 
-                        if current_state == SlotPhase.UNDOCKED:
-                            # Slot is free -> Phase 1: CHARGE_REQUEST (sets voltage & pilot_current_a)
+                        if current_state == SlotPhase.UNDOCKED and values.start == 1:
                             accepted = await handler.on_charge_request(
                                 interface=self,
                                 rover_id=rover_id,
@@ -133,6 +142,25 @@ class NfcInterface(CommInterface):
                                 self._slot_rover[slot_id] = rover_id
                                 self._dock_waiting[slot_id] = time.monotonic()
                             continue
+
+                        if current_state == SlotPhase.RESERVED and values.start == 0:
+                            if self._slot_rover.get(slot_id) == rover_id:
+                                logger.debug(
+                                    "[NFC] Stop Tag tap on RESERVED slot %d (rover=%s) -> canceling session",
+                                    slot_id,
+                                    rover_id,
+                                )
+                                canceled = await handler.on_cancel(
+                                    interface=self,
+                                    rover_id=rover_id,
+                                    slot_id=slot_id,
+                                    reason="nfc_cancel",
+                                )
+                                if canceled:
+                                    self._slot_rover.pop(slot_id, None)
+                                    self._dock_waiting.pop(slot_id, None)
+                            continue
+                       
                 else:
                     self._tag_present[slot_id] = False
 

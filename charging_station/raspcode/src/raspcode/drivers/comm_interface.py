@@ -1,7 +1,13 @@
 from abc import ABC, abstractmethod
 from enum import Enum
 from typing import Any, Dict, Optional
+import logging
 from raspcode.control.adapter_manager import RequestedValues
+
+
+logger = logging.getLogger(__name__)
+
+
 
 
 class SlotPhase(Enum):
@@ -57,17 +63,16 @@ class ProtocolHandler(ABC):
         reason: str = "stop",
     ) -> bool:
         """Phase 4: Rover verifies undocking maneuver complete -> port off & end session."""
-
+    
+    @abstractmethod
     async def on_cancel(
         self,
         interface: "CommInterface",
         rover_id: Optional[str] = None,
         slot_id: Optional[int] = None,
+        reason: str = "cancel",
     ) -> bool:
         """Cancel/abort a charging session or reservation."""
-        return await self.rover_undocking_complete(
-            interface, rover_id=rover_id, slot_id=slot_id, reason="cancel"
-        )
 
 
 class CommInterface(ABC):

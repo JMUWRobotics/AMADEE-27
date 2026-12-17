@@ -43,8 +43,9 @@ logger = logging.getLogger(__name__)
 
 T = TypeVar("T")
 
-TAG_DATA_BLOCK = 4
+TAG_DATA_BLOCK = 8  
 TAG_BLOCK_SIZE = 16
+DATA_BLOCK_SIZE = 24  # 16 bytes for robot ID + 8 bytes for voltage/current/cutoff/start/checksum
 
 # DPM86XX wire resolution: 0.01 V / 0.001 A
 _V_RESOLUTION = 0.01
@@ -73,37 +74,38 @@ class TagDataError(ValueError):
 class RequestedValues:
     """Charging request parameters (from WiFi payload or 16-byte RFID tag block 4).
 
-    Layout: [0] robot id, [1] tag id, [2:4] voltage mV, [4:6] max current mA,
-    [6:8] cutoff current mA (all big-endian uint16), [8] battery type,
-    [9:15] reserved, [15] checksum = sum(bytes 0..14) % 256.
+    Layout: [0:15] robot id, [16:17] voltage mV, [18:19] max current mA,
+    [20:21] cutoff current mA (all big-endian uint16), [22] start type,
+    [23] checksum = sum(bytes 0..23) % 256.
     """
     robot_id: str
-    tag_id: int
     voltage_v: float
     current_a: float
     cutoff_a: float = 0.0
-    battery_type: int = 0
+    start: int = 0
 
     @classmethod
     def from_tag_bytes(cls, data: Optional[Sequence[int]]) -> "RequestedValues":
-        if not data or len(data) < TAG_BLOCK_SIZE:
+        if not data or len(data) < DATA_BLOCK_SIZE:
             raise TagDataError(f"tag returned too little data: {data!r}")
-        raw = bytes(data[:TAG_BLOCK_SIZE])
+        raw = bytes(data[:DATA_BLOCK_SIZE])
 
-        calculated = sum(raw[:15]) % 256
-        if calculated != raw[15]:
+        calculated = sum(raw[:23]) % 256
+        if calculated != raw[23]:
             raise TagDataError(
-                f"checksum mismatch (calculated {calculated}, stored {raw[15]}): {raw.hex()}"
+                f"checksum mismatch (calculated {calculated}, stored {raw[23]}): {raw.hex()}"
             )
         return cls(
-            robot_id=str(raw[0]),
-            tag_id=raw[1],
-            voltage_v=int.from_bytes(raw[2:4], "big") / 1000.0,
-            current_a=int.from_bytes(raw[4:6], "big") / 1000.0,
-            cutoff_a=int.from_bytes(raw[6:8], "big") / 1000.0,
-            battery_type=raw[8],
+            robot_id = (
+                bytes(raw[0:16])
+                .decode("utf-8", errors="replace")
+                .strip()
+            ),
+            voltage_v = ((raw[16] * 256) + raw[17])/1000,
+            current_a = ((raw[18] * 256) + raw[19])/1000,
+            cutoff_a = ((raw[20] * 256) + raw[21])/1000,
+            start = raw[22],
         )
-
     from_bytes = from_tag_bytes
 
     @property
@@ -121,12 +123,11 @@ class RequestedValues:
         return (
             "=================== Requested Values =====================\n"
             f"Robot ID:          #{self.robot_id}\n"
-            f"Tag ID (Position): #{self.tag_id}\n"
             f"Voltage:           {self.voltage_v:.3f} V\n"
             f"Max. current:      {self.current_a:.3f} A\n"
             f"Max. power:        {self.power_w:.1f} W\n"
             f"Cutoff current:    {self.cutoff_a:.3f} A\n"
-            f"Battery type:      {self.battery_type}\n"
+            f"Start type:        {self.start}\n"
             "=========================================================="
         )
 
