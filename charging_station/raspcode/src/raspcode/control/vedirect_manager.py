@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import threading
 import time
 from dataclasses import dataclass, field
@@ -189,7 +190,8 @@ class VedirectManager:
             *,
             reconnect_delay_s: float = 5.0,
     ) -> None:
-        self._serial_conf = {"serial_port": tty_port, "timeout": timeout}
+        self._tty_port = tty_port
+        self._timeout = timeout
         self._serial_test = serial_test
         self._reconnect_delay_s = reconnect_delay_s
 
@@ -213,15 +215,33 @@ class VedirectManager:
         if self._loop is not None and not self._first_state.is_set():
             self._loop.call_soon_threadsafe(self._first_state.set)
 
+    def _resolve_serial_conf(self) -> Optional[dict[str, Any]]:
+        """Resolve udev symlinks (e.g. /dev/ve_direct -> /dev/ttyUSB0) for vedirect_m8."""
+        # vedirect_m8 rejects port names that don't match ttyUSB*/ttyACM*/ttyAMA*.
+        resolved_port = os.path.realpath(self._tty_port)
+        if not os.path.exists(resolved_port):
+            return None
+        return {"serial_port": resolved_port, "timeout": self._timeout}
+
     def _run_worker(self) -> None:
         """Reader loop: (re)connect forever until :meth:`stop` is called."""
         while not self._stop.is_set():
+            serial_conf = self._resolve_serial_conf()
+            if serial_conf is None:
+                logger.warning("VE.Direct serial port %s does not exist yet", self._tty_port)
+                self._stop.wait(self._reconnect_delay_s)
+                continue
+
             try:
                 controller = VedirectController(
-                    serial_conf=self._serial_conf,
+                    serial_conf=serial_conf,
                     serial_test=self._serial_test,
                 )
-                logger.info("VE.Direct reader running on %s", self._serial_conf["serial_port"])
+                logger.info(
+                    "VE.Direct reader running on %s (%s)",
+                    self._tty_port,
+                    serial_conf["serial_port"],
+                )
                 controller.read_data_callback(self._on_packet)
                 logger.warning("VE.Direct reader returned unexpectedly")
             except Exception:

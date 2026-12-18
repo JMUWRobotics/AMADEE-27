@@ -1,8 +1,8 @@
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import logging
+import time
 from dataclasses import dataclass
 from enum import Enum
 from typing import Callable, Optional, Sequence, TypeVar
@@ -77,6 +77,18 @@ class RFID_manager:
         self._tag_present = False
         self._absent_polls = 0
         self._last_rfid_problem: Optional[str] = None
+        self._last_heartbeat_at: float = 0.0
+
+        logger.debug(
+            "%s: configured RFID_manager (bus=%d, cs=%d, baud=%d, pin_rst=%d, tag_absent_polls=%d, heartbeat_interval=%.1fs)",
+            self.name,
+            mfrc_spi_bus,
+            mfrc_chip_select,
+            mfrc_baud_rate,
+            mfrc_pin_rst,
+            tag_absent_polls,
+            heartbeat_interval_s,
+        )
 
     # ------------------------------------------------------------------ properties
 
@@ -102,6 +114,7 @@ class RFID_manager:
             try:
                 return await asyncio.shield(task)
             except asyncio.CancelledError:
+                logger.debug("%s: SPI operation cancelled, waiting for worker thread", self.name)
                 await asyncio.wait({task})
                 if not task.cancelled():
                     task.exception()
@@ -111,8 +124,16 @@ class RFID_manager:
 
     async def setup_device(self, new_address: Optional[int] = None) -> bool:
         """Create the MFRC522 instance and verify the SPI version register."""
+        logger.debug(
+            "%s: starting RFID setup (bus=%s, cs=%s, baud=%s, pin_rst=%s)",
+            self.name,
+            self._mfrc_args["bus"],
+            self._mfrc_args["device"],
+            self._mfrc_args["spd"],
+            self._mfrc_args["pin_rst"],
+        )
 
-        def _mfrc_setup() -> None:
+        def _mfrc_setup() -> int:
             if self._mfrc is None:
                 self._mfrc = MFRC522(**self._mfrc_args)
             version = self._mfrc.Read_MFRC522(self._mfrc.VersionReg)
@@ -120,24 +141,45 @@ class RFID_manager:
                 raise RFIDError(
                     f"RFID reader (CS {self._mfrc_args['device']}) not responding, version register = {version!r}"
                 )
+            return int(version)
 
         try:
-            await self._run_blocking(_mfrc_setup, self._mfrc_lock)
+            version = await self._run_blocking(_mfrc_setup, self._mfrc_lock)
         except Exception:
             self._mfrc = None
-            logger.exception("%s: RFID setup failed", self.name)
+            logger.exception(
+                "%s: RFID setup failed (bus=%s, cs=%s)",
+                self.name,
+                self._mfrc_args["bus"],
+                self._mfrc_args["device"],
+            )
             return False
 
-        logger.info("%s: RFID setup successful", self.name)
+        self._last_heartbeat_at = time.monotonic()
+        self._last_rfid_problem = None
+        self._tag_present = False
+        self._absent_polls = 0
+        logger.info(
+            "%s: RFID setup successful (bus=%s, cs=%s, version=0x%02X)",
+            self.name,
+            self._mfrc_args["bus"],
+            self._mfrc_args["device"],
+            version,
+        )
         return True
 
     async def shutdown(self) -> None:
         """Release the SPI device (program exit)."""
         mfrc, self._mfrc = self._mfrc, None
         if mfrc is not None:
-            with contextlib.suppress(Exception):
+            try:
                 mfrc.spi.close()
-            logger.info("%s: SPI closed", self.name)
+            except Exception as exc:
+                logger.warning("%s: error closing SPI device: %s", self.name, exc)
+            else:
+                logger.info("%s: SPI closed", self.name)
+        else:
+            logger.debug("%s: shutdown skipped (SPI device not initialised)", self.name)
 
     # ------------------------------------------------------------------ low-level RFID access
 
@@ -150,12 +192,13 @@ class RFID_manager:
     ) -> list[int]:
         auth_status = mfrc.MFRC522_Auth(mfrc.PICC_AUTHENT1A, block_num, key, uid)
         if auth_status != mfrc.MI_OK:
-            raise RFIDError(f"auth failed on block {block_num}")
+            raise RFIDError(f"auth failed on block {block_num} (status={auth_status})")
 
         block_data = mfrc.MFRC522_Read(block_num)
         if not block_data or len(block_data) < TAG_BLOCK_SIZE:
             raise RFIDError(f"block {block_num} returned too little data: {block_data!r}")
 
+        logger.debug("%s: read block %d (%d bytes)", self.name, block_num, len(block_data))
         return list(block_data[:TAG_BLOCK_SIZE])
 
     def _read_tag_sync(self) -> Optional[list[int]]:
@@ -163,15 +206,35 @@ class RFID_manager:
         if mfrc is None:
             raise RFIDError("RFID reader not initialised")
 
-        status, _tag_type = mfrc.MFRC522_Request(mfrc.PICC_REQIDL)
+        status, tag_type = mfrc.MFRC522_Request(mfrc.PICC_REQIDL)
         if status != mfrc.MI_OK:
+            now = time.monotonic()
+            if now - self._last_heartbeat_at >= self.heartbeat_interval_s:
+                version = mfrc.Read_MFRC522(mfrc.VersionReg)
+                self._last_heartbeat_at = now
+                if version not in MFRC522_VERSIONS:
+                    raise RFIDError(
+                        f"RFID reader (CS {self._mfrc_args['device']}) health check failed, version register = {version!r}"
+                    )
+                logger.debug(
+                    "%s: reader heartbeat ok (bus=%s, cs=%s, version=0x%02X)",
+                    self.name,
+                    self._mfrc_args["bus"],
+                    self._mfrc_args["device"],
+                    version,
+                )
             return None  # no tag in the field - the normal idle case, not an error
 
+        self._last_heartbeat_at = time.monotonic()
         status, uid = mfrc.MFRC522_Anticoll()
         if status != mfrc.MI_OK:
-            raise RFIDError("anti-collision failed")
+            raise RFIDError(f"anti-collision failed (status={status}, tag_type={tag_type!r})")
 
-        mfrc.MFRC522_SelectTag(uid)
+        uid_hex = ":".join(f"{b:02X}" for b in uid)
+        logger.debug("%s: tag detected in field (tag_type=%r, uid=%s)", self.name, tag_type, uid_hex)
+
+        sak = mfrc.MFRC522_SelectTag(uid)
+        logger.debug("%s: selected tag uid=%s (sak=%r)", self.name, uid_hex, sak)
         try:
             block8 = self._read_single_block_sync(
                 mfrc, uid, TAG_BLOCK_LOW, DEFAULT_MIFARE_KEY
@@ -184,22 +247,52 @@ class RFID_manager:
 
         return block8 + block9
 
+    def _clear_problem_if_needed(self) -> None:
+        if self._last_rfid_problem is not None:
+            logger.info("%s: RFID read problem cleared (was: %s)", self.name, self._last_rfid_problem)
+            self._last_rfid_problem = None
+
     async def read_rfid(self) -> Optional[RequestedValues]:
         """Read and decode blocks 8 and 9 from the RFID tag, or return None if no valid tag is in field."""
         try:
-            raw_data = await self._run_blocking(self._read_tag_sync, self._mfrc_lock)          
+            raw_data = await self._run_blocking(self._read_tag_sync, self._mfrc_lock)
             if raw_data is None:
-                self._last_rfid_problem = None
+                self._clear_problem_if_needed()
+                if self._tag_present:
+                    self._tag_present = False
+                    logger.info("%s: tag removed from field", self.name)
                 return None
             logger.debug("%s: raw RFID data = %r", self.name, raw_data)
             values = RequestedValues.from_tag_bytes(raw_data[:24])
         except (RFIDError, TagDataError, Exception) as exc:
-            message = str(exc)
+            message = str(exc) or repr(exc)
             if message != self._last_rfid_problem:  # don't repeat the same warning every tick
-                logger.warning("%s: RFID read problem: %s", self.name, message)
+                if isinstance(exc, (RFIDError, TagDataError)):
+                    logger.warning("%s: RFID read problem: %s", self.name, message)
+                else:
+                    logger.exception("%s: unexpected RFID read error: %s", self.name, message)
                 self._last_rfid_problem = message
             return None
-        self._last_rfid_problem = None
+
+        self._clear_problem_if_needed()
+        if not self._tag_present:
+            self._tag_present = True
+            logger.info(
+                "%s: tag read (robot_id=%r, voltage=%.3fV, current=%.3fA, cutoff=%.3fA, start=%d)",
+                self.name,
+                values.robot_id,
+                values.voltage_v,
+                values.current_a,
+                values.cutoff_a,
+                values.start,
+            )
+        else:
+            logger.debug(
+                "%s: tag still present (robot_id=%r, start=%d)",
+                self.name,
+                values.robot_id,
+                values.start,
+            )
         return values
 
     async def _tag_removed(self) -> bool:
@@ -207,6 +300,17 @@ class RFID_manager:
         values = await self.read_rfid()
         if values is None and self._last_rfid_problem is None:
             self._absent_polls += 1
+            logger.debug(
+                "%s: no tag in field (%d/%d absent polls)",
+                self.name,
+                self._absent_polls,
+                self.tag_absent_polls,
+            )
         else:
+            if self._absent_polls > 0:
+                logger.debug("%s: absent poll counter reset (was %d)", self.name, self._absent_polls)
             self._absent_polls = 0
-        return self._absent_polls >= self.tag_absent_polls
+        removed = self._absent_polls >= self.tag_absent_polls
+        if removed:
+            logger.debug("%s: tag confirmed removed after %d absent polls", self.name, self._absent_polls)
+        return removed

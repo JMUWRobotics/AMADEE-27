@@ -414,11 +414,10 @@ class WifiInterface(CommInterface):
         assert self._handler is not None
         values = RequestedValues(
             robot_id=rover_id,
-            tag_id=0,
             voltage_v=float(request.voltage),
             current_a=float(request.current),
             cutoff_a=float(self._default_cutoff_a or 0.0),
-            battery_type=0,
+            start=0,
         )
         accepted = await self._call_handler(
             self._handler.on_charge_request(self, rover_id=rover_id, values=values)
